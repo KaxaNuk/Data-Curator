@@ -35,6 +35,10 @@ type ConsolidationMethodMap = dict[     # entities and entity fields mapped to t
     type[BaseDataEntity] | EntityField,
     ConsolidationMethod
 ]
+type DatedValueFieldMap = dict[     # column names, without their prefix, mapped to the fields of each column
+    str,
+    DatedValueField
+]
 type EntityBuildingTables = dict[
     type[BaseDataEntity],
     pyarrow.Table
@@ -61,6 +65,17 @@ type PrefixEntityMap = dict[    # column prefixes mapped to the entities whose f
 ]
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class DatedValueField:
+    """
+    The fields of a data block column: the field holding its values, and the date field dating each of them.
+    """
+    # the date or datetime field whose clock syncs the column's values to the master clock:
+    date_field: EntityField
+    # the field holding the column's values:
+    value_field: EntityField
+
+
 class BaseDataBlock:
     """
     Base class for all data blocks, each of which packages the entities and column logic of a data type.
@@ -81,10 +96,11 @@ class BaseDataBlock:
     # used when the block's rows span at least as long as the master clock's:
     # (None for the blocks whose rows are instants, like event dates, as instants always get downscaled)
     clock_upscale_method: UpscaleMethod | None
-    # entity date and value fields whose combinations each produce one dated-factor column;
-    # empty means this block uses plain clock-synced column extraction instead:
-    dated_factor_date_fields: tuple[EntityField, ...] = ()
-    dated_factor_value_fields: tuple[EntityField, ...] = ()
+    # the block's dated value columns, keyed by their names without the prefix, each showing the values of a row
+    # entity field on the dates of a date field of the row entity, so a row's values can show on several dates;
+    # a block declaring them only exposes these columns, while an empty map makes every field of the block's prefix
+    # entities a column dated by the clock sync field:
+    dated_value_fields: typing.ClassVar[DatedValueFieldMap] = {}
     # methods for consolidating the block's rows belonging to each master clock row, used when the block's rows span
     # less time than the master clock's; each key is either a prefix_entity_map entity or one of its parent classes,
     # setting the default method for its fields, or a field of one of those entities, overriding the default method:
@@ -103,6 +119,7 @@ class BaseDataBlock:
     # main entity field holding the rows of the clock sync field's entity, keyed by their clock sync values:
     rows_field: EntityField
 
+    _column_fields: dict[str, DatedValueField]
     _entity_class_name_map: EntityToClassNameMap
     _ordered_entity_relations: OrderedEntityRelationMap
 
@@ -154,9 +171,10 @@ class BaseDataBlock:
             ordered_entity_relations=cls._ordered_entity_relations,
             prefix_entity_map=cls.prefix_entity_map,
         )
-        # The main entity fields go last, as checking the rows field relies on the entity relations
+        # The main entity fields go next, as checking the rows field relies on the entity relations
+        clock_sync_entity = cls.get_field_entity(cls.clock_sync_field)
         cls._validate_rows_field(
-            clock_sync_entity=cls.get_field_entity(cls.clock_sync_field),
+            clock_sync_entity=clock_sync_entity,
             data_block_name=cls.__name__,
             main_entity=cls.main_entity,
             ordered_entity_relations=cls._ordered_entity_relations,
@@ -166,6 +184,19 @@ class BaseDataBlock:
             clock_spec_field=cls.clock_spec_field,
             data_block_name=cls.__name__,
             main_entity=cls.main_entity,
+        )
+        # The columns go last, as they're made of the fields of the row entity validated above
+        cls._validate_dated_value_fields(
+            clock_sync_entity=clock_sync_entity,
+            data_block_name=cls.__name__,
+            dated_value_fields=cls.dated_value_fields,
+            prefix_entity_map=cls.prefix_entity_map,
+        )
+        cls._column_fields = cls._calculate_column_fields(
+            clock_sync_field=cls.clock_sync_field,
+            dated_value_fields=cls.dated_value_fields,
+            ordered_entity_relations=cls._ordered_entity_relations,
+            prefix_entity_map=cls.prefix_entity_map,
         )
 
     @staticmethod
@@ -299,6 +330,21 @@ class BaseDataBlock:
             table,
             cls._entity_class_name_map,
         )
+
+    @classmethod
+    def get_column_fields(cls) -> dict[str, DatedValueField]:
+        """
+        Get the fields of each of the data block's columns, keyed by column name.
+
+        Every column shows the values of a value field on the dates of a date field, whose clock syncs them to the
+        master clock: the declared dated value columns their own fields, and the columns of the other data blocks
+        each a prefix entity field on the block's clock sync field, as the block's rows are keyed by its values.
+
+        Returns
+        -------
+            The value and date fields of each column, keyed by the column's name, prefix included.
+        """
+        return dict(cls._column_fields)
 
     @classmethod
     def get_downscale_consolidation_method(
@@ -521,6 +567,64 @@ class BaseDataBlock:
             return pyarrow.compute.all(
                 pyarrow.compute.less(column[:-1], column[1:])
             ).as_py()
+
+    @staticmethod
+    def _calculate_column_fields(
+        *,
+        clock_sync_field: EntityField,
+        dated_value_fields: DatedValueFieldMap,
+        ordered_entity_relations: OrderedEntityRelationMap,
+        prefix_entity_map: PrefixEntityMap,
+    ) -> dict[str, DatedValueField]:
+        """
+        Calculate the fields of each of the data block's columns, keyed by column name.
+
+        A data block declaring dated value fields only has those columns, under the prefix of its only entity. Any
+        other data block has a column for each field of its prefix entities, except for the fields holding other
+        entities, all dated by its clock sync field.
+
+        Parameters
+        ----------
+        clock_sync_field
+            The entity field whose values key the data block's rows
+        dated_value_fields
+            The data block's dated value columns, keyed by their names without the prefix
+        ordered_entity_relations
+            The entities reached from the data block's main entity, mapped to their fields holding other entities
+        prefix_entity_map
+            The data block's prefixes, mapped to their entities
+
+        Returns
+        -------
+        The value and date fields of each column, keyed by the column's name, prefix included
+        """
+        if len(dated_value_fields) > 0:
+            # The data block's only prefix, as validated
+            prefix = next(
+                iter(prefix_entity_map)
+            )
+
+            return {
+                f'{prefix}_{column_name}': dated_value_field
+                for (column_name, dated_value_field) in dated_value_fields.items()
+            }
+
+        column_fields = {}
+        for (prefix, entity) in prefix_entity_map.items():
+            relation_field_names = {
+                relation_field.__name__
+                for relation_field in ordered_entity_relations.get(entity, {})
+            }
+            column_fields.update({
+                f'{prefix}_{field.name}': DatedValueField(
+                    date_field=clock_sync_field,
+                    value_field=getattr(entity, field.name),
+                )
+                for field in dataclasses.fields(entity)
+                if field.name not in relation_field_names
+            })
+
+        return column_fields
 
     @staticmethod
     def _calculate_ordered_entity_relation_map(
@@ -1144,6 +1248,130 @@ class BaseDataBlock:
             msg = " ".join([
                 f"{data_block_name} clock_spec_field must be typed as ClockSpec, without allowing None,",
                 f"instead of {field_type}",
+            ])
+
+            raise TypeError(msg)
+
+    @staticmethod
+    def _validate_dated_value_fields(
+        *,
+        clock_sync_entity: type[BaseDataEntity],
+        data_block_name: str,
+        dated_value_fields: DatedValueFieldMap,
+        prefix_entity_map: PrefixEntityMap,
+    ) -> None:
+        """
+        Validate the declared dated value columns, which need to be the only columns of their data block.
+
+        Each column needs a lowercase identifier for a name, as calculations take the columns as parameters, and
+        both its fields on the data block's row entity, the date field typed as a date or datetime. The data block
+        can't have any other prefix, as the columns of its entities would be dated by the row keys instead.
+
+        Parameters
+        ----------
+        clock_sync_entity
+            The data block's row entity, holding the clock sync field
+        data_block_name
+            The name of the data block, for the error messages
+        dated_value_fields
+            The data block's dated value columns, keyed by their names without the prefix
+        prefix_entity_map
+            The data block's prefixes, mapped to their entities
+
+        Raises
+        ------
+        TypeError
+        """
+        if not isinstance(dated_value_fields, dict):
+            msg = f"{data_block_name} dated_value_fields must be a dict"
+
+            raise TypeError(msg)
+
+        if len(dated_value_fields) == 0:
+            return
+
+        if len(prefix_entity_map) > 1:
+            msg = " ".join([
+                f"{data_block_name} declares dated_value_fields, so its prefix_entity_map can only hold its row",
+                f"entity, {clock_sync_entity.__name__}, as the other entities' columns would be dated by its row keys",
+            ])
+
+            raise TypeError(msg)
+
+        invalid_names = [
+            repr(column_name)
+            for column_name in dated_value_fields
+            if (
+                not isinstance(column_name, str)
+                or not column_name.isidentifier()
+                or not column_name.islower()
+            )
+        ]
+        if len(invalid_names) > 0:
+            msg = " ".join([
+                f"{data_block_name} dated_value_fields names must be lowercase identifiers:",
+                ", ".join(invalid_names),
+            ])
+
+            raise TypeError(msg)
+
+        non_dated_value_fields = [
+            column_name
+            for (column_name, dated_value_field) in dated_value_fields.items()
+            if not isinstance(dated_value_field, DatedValueField)
+        ]
+        if len(non_dated_value_fields) > 0:
+            msg = " ".join([
+                f"{data_block_name} dated_value_fields must map each name to a DatedValueField, unlike:",
+                ", ".join(non_dated_value_fields),
+            ])
+
+            raise TypeError(msg)
+
+        row_entity_field_names = {
+            field.name
+            for field in dataclasses.fields(clock_sync_entity)
+        }
+        columns_with_foreign_fields = [
+            column_name
+            for (column_name, dated_value_field) in dated_value_fields.items()
+            if any(
+                (
+                    not isinstance(field, types.MemberDescriptorType)
+                    or field.__name__ not in row_entity_field_names
+                    or not issubclass(clock_sync_entity, field.__objclass__)
+                )
+                for field in (
+                    dated_value_field.date_field,
+                    dated_value_field.value_field,
+                )
+            )
+        ]
+        if len(columns_with_foreign_fields) > 0:
+            msg = " ".join([
+                f"{data_block_name} dated_value_fields need both fields of each column on its row entity,",
+                f"{clock_sync_entity.__name__}, unlike:",
+                ", ".join(columns_with_foreign_fields),
+            ])
+
+            raise TypeError(msg)
+
+        row_entity_field_types = typing.get_type_hints(clock_sync_entity)
+        columns_with_non_date_fields = [
+            column_name
+            for (column_name, dated_value_field) in dated_value_fields.items()
+            if BaseDataBlock._unwrap_optional_type(
+                row_entity_field_types[dated_value_field.date_field.__name__]
+            ) not in (
+                datetime.date,
+                datetime.datetime,
+            )
+        ]
+        if len(columns_with_non_date_fields) > 0:
+            msg = " ".join([
+                f"{data_block_name} dated_value_fields need date fields typed as dates or datetimes, unlike",
+                "the ones of:",
+                ", ".join(columns_with_non_date_fields),
             ])
 
             raise TypeError(msg)

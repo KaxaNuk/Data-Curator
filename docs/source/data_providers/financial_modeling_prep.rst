@@ -70,48 +70,7 @@ Authentication is managed using an API key placed in the `.env` file via the var
 
    KNDC_API_KEY_FMP=your_key_here
 
-Market Data
------------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - FMP Tag
-   * - m_close
-     - :abbr:`adjClose (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
-   * - m_close_dividend_and_split_adjusted
-     - :abbr:`adjClose (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
-   * - m_close_split_adjusted
-     - :abbr:`close (https://financialmodelingprep.com/stable/historical-price-eod/full)`
-   * - m_date
-     - [ :abbr:`date (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted | https://financialmodelingprep.com/stable/historical-price-eod/full | https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)` ] `* <preprocessed_legend_>`_
-   * - m_high
-     - :abbr:`adjHigh (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
-   * - m_high_dividend_and_split_adjusted
-     - :abbr:`adjHigh (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
-   * - m_high_split_adjusted
-     - :abbr:`high (https://financialmodelingprep.com/stable/historical-price-eod/full)`
-   * - m_low
-     - :abbr:`adjLow (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
-   * - m_low_dividend_and_split_adjusted
-     - :abbr:`adjLow (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
-   * - m_low_split_adjusted
-     - :abbr:`low (https://financialmodelingprep.com/stable/historical-price-eod/full)`
-   * - m_open
-     - :abbr:`adjOpen (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
-   * - m_open_dividend_and_split_adjusted
-     - :abbr:`adjOpen (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
-   * - m_open_split_adjusted
-     - :abbr:`open (https://financialmodelingprep.com/stable/historical-price-eod/full)`
-   * - m_volume
-     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
-   * - m_volume_dividend_and_split_adjusted
-     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
-   * - m_volume_split_adjusted
-     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/full)`
-   * - m_vwap_split_adjusted
-     - :abbr:`vwap (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+.. _fmp_d_columns:
 
 Dividends
 ---------
@@ -119,35 +78,35 @@ Dividends
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - FMP Tag
-   * - d_declaration_date
-     - :abbr:`declarationDate (https://financialmodelingprep.com/stable/dividends)`
-   * - d_dividend
+     - Dated By
+   * - d_declaration_date_dividend
      - :abbr:`dividend (https://financialmodelingprep.com/stable/dividends)`
-   * - d_dividend_split_adjusted
+     - :abbr:`declarationDate (https://financialmodelingprep.com/stable/dividends)`
+   * - d_declaration_date_dividend_split_adjusted
      - :abbr:`adjDividend (https://financialmodelingprep.com/stable/dividends)`
-   * - d_ex_dividend_date
-     - [ :abbr:`date (https://financialmodelingprep.com/stable/dividends)` ] `* <preprocessed_legend_>`_
-   * - d_payment_date
-     - :abbr:`paymentDate (https://financialmodelingprep.com/stable/dividends)`
-   * - d_record_date
+     - :abbr:`declarationDate (https://financialmodelingprep.com/stable/dividends)`
+   * - d_ex_dividend_date_dividend
+     - :abbr:`dividend (https://financialmodelingprep.com/stable/dividends)`
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/dividends)` ] `* <fmp_preprocessed_legend_>`_
+   * - d_ex_dividend_date_dividend_split_adjusted
+     - :abbr:`adjDividend (https://financialmodelingprep.com/stable/dividends)`
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/dividends)` ] `* <fmp_preprocessed_legend_>`_
+   * - d_record_date_dividend
+     - :abbr:`dividend (https://financialmodelingprep.com/stable/dividends)`
      - :abbr:`recordDate (https://financialmodelingprep.com/stable/dividends)`
+   * - d_record_date_dividend_split_adjusted
+     - :abbr:`adjDividend (https://financialmodelingprep.com/stable/dividends)`
+     - :abbr:`recordDate (https://financialmodelingprep.com/stable/dividends)`
+   * - d_payment_date_dividend
+     - :abbr:`dividend (https://financialmodelingprep.com/stable/dividends)`
+     - :abbr:`paymentDate (https://financialmodelingprep.com/stable/dividends)`
+   * - d_payment_date_dividend_split_adjusted
+     - :abbr:`adjDividend (https://financialmodelingprep.com/stable/dividends)`
+     - :abbr:`paymentDate (https://financialmodelingprep.com/stable/dividends)`
 
-Splits
-------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - FMP Tag
-   * - s_denominator
-     - :abbr:`denominator (https://financialmodelingprep.com/stable/splits)`
-   * - s_numerator
-     - :abbr:`numerator (https://financialmodelingprep.com/stable/splits)`
-   * - s_split_date
-     - [ :abbr:`date (https://financialmodelingprep.com/stable/splits)` ] `* <preprocessed_legend_>`_
+.. _fmp_f_columns:
 
 Fundamentals
 ------------
@@ -155,99 +114,30 @@ Fundamentals
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - FMP Tag
    * - f_accepted_date
      - :abbr:`acceptedDate (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)`
    * - f_filing_date
-     - [ :abbr:`filingDate (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)` ] `* <preprocessed_legend_>`_
+     - [ :abbr:`filingDate (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)` ] `* <fmp_preprocessed_legend_>`_
    * - f_fiscal_period
      - :abbr:`period (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)`
    * - f_fiscal_year
      - :abbr:`fiscalYear (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)`
    * - f_period_end_date
-     - [ :abbr:`date (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)` ] `* <preprocessed_legend_>`_
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)` ] `* <fmp_preprocessed_legend_>`_
    * - f_reported_currency
      - :abbr:`reportedCurrency (https://financialmodelingprep.com/stable/balance-sheet-statement | https://financialmodelingprep.com/stable/cash-flow-statement | https://financialmodelingprep.com/stable/income-statement)`
 
-Income
-------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - FMP Tag
-   * - fis_basic_earnings_per_share
-     - :abbr:`eps (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_basic_net_income_available_to_common_stockholders
-     - :abbr:`bottomLineNetIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_continuing_operations_income_after_tax
-     - :abbr:`netIncomeFromContinuingOperations (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_cost_of_revenue
-     - :abbr:`costOfRevenue (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_costs_and_expenses
-     - :abbr:`costAndExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_depreciation_and_amortization
-     - :abbr:`depreciationAndAmortization (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_diluted_earnings_per_share
-     - :abbr:`epsDiluted (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_discontinued_operations_income_after_tax
-     - :abbr:`netIncomeFromDiscontinuedOperations (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_earnings_before_interest_and_tax
-     - :abbr:`ebit (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_earnings_before_interest_tax_depreciation_and_amortization
-     - :abbr:`ebitda (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_general_and_administrative_expense
-     - :abbr:`generalAndAdministrativeExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_gross_profit
-     - :abbr:`grossProfit (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_income_before_tax
-     - :abbr:`incomeBeforeTax (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_income_tax_expense
-     - :abbr:`incomeTaxExpense (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_interest_expense
-     - :abbr:`interestExpense (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_interest_income
-     - :abbr:`interestIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_net_income
-     - :abbr:`netIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_net_income_deductions
-     - :abbr:`netIncomeDeductions (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_net_interest_income
-     - :abbr:`netInterestIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_net_total_other_income
-     - :abbr:`totalOtherIncomeExpensesNet (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_nonoperating_income_excluding_interest
-     - :abbr:`nonOperatingIncomeExcludingInterest (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_operating_expenses
-     - :abbr:`operatingExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_operating_income
-     - :abbr:`operatingIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_other_expenses
-     - :abbr:`otherExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_other_net_income_adjustments
-     - :abbr:`otherAdjustmentsToNetIncome (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_research_and_development_expense
-     - :abbr:`researchAndDevelopmentExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_revenues
-     - :abbr:`revenue (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_selling_and_marketing_expense
-     - :abbr:`sellingAndMarketingExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_selling_general_and_administrative_expense
-     - :abbr:`sellingGeneralAndAdministrativeExpenses (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_weighted_average_basic_shares_outstanding
-     - :abbr:`weightedAverageShsOut (https://financialmodelingprep.com/stable/income-statement)`
-   * - fis_weighted_average_diluted_shares_outstanding
-     - :abbr:`weightedAverageShsOutDil (https://financialmodelingprep.com/stable/income-statement)`
+.. _fmp_fbs_columns:
 
 Balance Sheet
--------------
+~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - FMP Tag
    * - fbs_accumulated_other_comprehensive_income_after_tax
      - :abbr:`accumulatedOtherComprehensiveIncomeLoss (https://financialmodelingprep.com/stable/balance-sheet-statement)`
@@ -356,13 +246,15 @@ Balance Sheet
    * - fbs_treasury_stock_value
      - :abbr:`treasuryStock (https://financialmodelingprep.com/stable/balance-sheet-statement)`
 
+.. _fmp_fcf_columns:
+
 Cash Flow
----------
+~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - FMP Tag
    * - fcf_accounts_payable_change
      - :abbr:`accountsPayables (https://financialmodelingprep.com/stable/cash-flow-statement)`
@@ -398,12 +290,12 @@ Cash Flow
      - :abbr:`purchasesOfInvestments (https://financialmodelingprep.com/stable/cash-flow-statement)`
    * - fcf_net_business_acquisition_payments
      - :abbr:`acquisitionsNet (https://financialmodelingprep.com/stable/cash-flow-statement)`
-   * - fcf_net_cash_from_financing_activities
-     - :abbr:`netCashProvidedByFinancingActivities (https://financialmodelingprep.com/stable/cash-flow-statement)`
-   * - fcf_net_cash_from_investing_activities
-     - :abbr:`netCashProvidedByInvestingActivities (https://financialmodelingprep.com/stable/cash-flow-statement)`
    * - fcf_net_cash_from_operating_activities
      - :abbr:`netCashProvidedByOperatingActivities (https://financialmodelingprep.com/stable/cash-flow-statement)`
+   * - fcf_net_cash_from_investing_activities
+     - :abbr:`netCashProvidedByInvestingActivities (https://financialmodelingprep.com/stable/cash-flow-statement)`
+   * - fcf_net_cash_from_financing_activities
+     - :abbr:`netCashProvidedByFinancingActivities (https://financialmodelingprep.com/stable/cash-flow-statement)`
    * - fcf_net_common_stock_issuance_proceeds
      - :abbr:`netCommonStockIssuance (https://financialmodelingprep.com/stable/cash-flow-statement)`
    * - fcf_net_debt_issuance_proceeds
@@ -441,13 +333,154 @@ Cash Flow
    * - fcf_working_capital_change
      - :abbr:`changeInWorkingCapital (https://financialmodelingprep.com/stable/cash-flow-statement)`
 
+.. _fmp_fis_columns:
 
+Income Statement
+~~~~~~~~~~~~~~~~
 
-|
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - FMP Tag
+   * - fis_basic_earnings_per_share
+     - :abbr:`eps (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_basic_net_income_available_to_common_stockholders
+     - :abbr:`bottomLineNetIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_continuing_operations_income_after_tax
+     - :abbr:`netIncomeFromContinuingOperations (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_costs_and_expenses
+     - :abbr:`costAndExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_cost_of_revenue
+     - :abbr:`costOfRevenue (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_depreciation_and_amortization
+     - :abbr:`depreciationAndAmortization (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_diluted_earnings_per_share
+     - :abbr:`epsDiluted (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_discontinued_operations_income_after_tax
+     - :abbr:`netIncomeFromDiscontinuedOperations (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_earnings_before_interest_and_tax
+     - :abbr:`ebit (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_earnings_before_interest_tax_depreciation_and_amortization
+     - :abbr:`ebitda (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_general_and_administrative_expense
+     - :abbr:`generalAndAdministrativeExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_gross_profit
+     - :abbr:`grossProfit (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_income_before_tax
+     - :abbr:`incomeBeforeTax (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_income_tax_expense
+     - :abbr:`incomeTaxExpense (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_interest_expense
+     - :abbr:`interestExpense (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_interest_income
+     - :abbr:`interestIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_net_income
+     - :abbr:`netIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_net_income_deductions
+     - :abbr:`netIncomeDeductions (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_net_interest_income
+     - :abbr:`netInterestIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_net_total_other_income
+     - :abbr:`totalOtherIncomeExpensesNet (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_nonoperating_income_excluding_interest
+     - :abbr:`nonOperatingIncomeExcludingInterest (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_operating_expenses
+     - :abbr:`operatingExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_operating_income
+     - :abbr:`operatingIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_other_expenses
+     - :abbr:`otherExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_other_net_income_adjustments
+     - :abbr:`otherAdjustmentsToNetIncome (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_research_and_development_expense
+     - :abbr:`researchAndDevelopmentExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_revenues
+     - :abbr:`revenue (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_selling_and_marketing_expense
+     - :abbr:`sellingAndMarketingExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_selling_general_and_administrative_expense
+     - :abbr:`sellingGeneralAndAdministrativeExpenses (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_weighted_average_basic_shares_outstanding
+     - :abbr:`weightedAverageShsOut (https://financialmodelingprep.com/stable/income-statement)`
+   * - fis_weighted_average_diluted_shares_outstanding
+     - :abbr:`weightedAverageShsOutDil (https://financialmodelingprep.com/stable/income-statement)`
+
+.. _fmp_m_columns:
+
+Market Daily
+------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - FMP Tag
+   * - m_date
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted | https://financialmodelingprep.com/stable/historical-price-eod/full | https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)` ] `* <fmp_preprocessed_legend_>`_
+   * - m_open
+     - :abbr:`adjOpen (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
+   * - m_high
+     - :abbr:`adjHigh (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
+   * - m_low
+     - :abbr:`adjLow (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
+   * - m_close
+     - :abbr:`adjClose (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
+   * - m_volume
+     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted)`
+   * - m_open_split_adjusted
+     - :abbr:`open (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_high_split_adjusted
+     - :abbr:`high (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_low_split_adjusted
+     - :abbr:`low (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_close_split_adjusted
+     - :abbr:`close (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_volume_split_adjusted
+     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_vwap_split_adjusted
+     - :abbr:`vwap (https://financialmodelingprep.com/stable/historical-price-eod/full)`
+   * - m_open_dividend_and_split_adjusted
+     - :abbr:`adjOpen (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
+   * - m_high_dividend_and_split_adjusted
+     - :abbr:`adjHigh (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
+   * - m_low_dividend_and_split_adjusted
+     - :abbr:`adjLow (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
+   * - m_close_dividend_and_split_adjusted
+     - :abbr:`adjClose (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
+   * - m_volume_dividend_and_split_adjusted
+     - :abbr:`volume (https://financialmodelingprep.com/stable/historical-price-eod/dividend-adjusted)`
+
+.. _fmp_s_columns:
+
+Splits
+------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - FMP Tag
+     - Dated By
+   * - s_split_date_numerator
+     - :abbr:`numerator (https://financialmodelingprep.com/stable/splits)`
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/splits)` ] `* <fmp_preprocessed_legend_>`_
+   * - s_split_date_denominator
+     - :abbr:`denominator (https://financialmodelingprep.com/stable/splits)`
+     - [ :abbr:`date (https://financialmodelingprep.com/stable/splits)` ] `* <fmp_preprocessed_legend_>`_
+
 
 Data Processing
 ---------------
 
-.. _preprocessed_legend:
+The tables only list the columns the provider supplies, so the columns of their data blocks missing from them are
+always empty.
 
-\* Fields enclosed in brackets [ ... ] with an asterisk indicate preprocessed tags (hover to see source endpoint).
+The columns of a table with a *Dated By* field show each of their values on the date that field holds, so the values
+missing their date never show.
+
+Hover a tag to see the FMP endpoints it is read from.
+
+.. _fmp_preprocessed_legend:
+
+\* Tags enclosed in brackets [ ... ] with an asterisk are preprocessed into their column.

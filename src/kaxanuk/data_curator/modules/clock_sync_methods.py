@@ -113,6 +113,9 @@ class ConsolidationMethods:
                 rows_table['master_row']
             )
         )
+        # TODO: PyArrow (as of 26.0.1) has no decimal128 kernel for the grouped first and last aggregations, so
+        # consolidating decimal columns with infill_last raises an ArrowNotImplementedError. Aggregate the rows'
+        # positions instead of their values, and then take the values at those positions.
         # The ordered aggregations require disabling threads, and keeping the nulls lets a newer null replace an older
         # value
         consolidated_table = assigned_rows_table.group_by(
@@ -393,6 +396,9 @@ class ConsolidationMethods:
                 rows_table['master_row']
             )
         )
+        # TODO: PyArrow (as of 26.0.1) has no decimal128 kernel for the grouped first and last aggregations, so
+        # consolidating decimal columns with first or last raises an ArrowNotImplementedError. Aggregate the rows'
+        # positions instead of their values, and then take the values at those positions.
         # The ordered aggregations, like first and last, require disabling threads
         consolidated_table = assigned_rows_table.group_by(
             'master_row',

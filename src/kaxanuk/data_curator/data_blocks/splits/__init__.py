@@ -11,6 +11,8 @@ from kaxanuk.data_curator.data_blocks.base_data_block import (
     BaseDataBlock,
     ConsolidatedFieldsTable,
     ConsolidationMethodMap,
+    DatedValueField,
+    DatedValueFieldMap,
     FieldValueToEntityMap,
     PrefixEntityMap,
 )
@@ -35,13 +37,17 @@ class SplitsDataBlock(BaseDataBlock):
     clock_sync_field = SplitDataRow.split_date
     # the split dates are instants, which never get upscaled:
     clock_upscale_method = None
-    dated_factor_date_fields = (
-        SplitDataRow.split_date,
-    )
-    dated_factor_value_fields = (
-        SplitDataRow.numerator,
-        SplitDataRow.denominator,
-    )
+    # each dated value column shows a value on the dates of one of the date fields:
+    dated_value_fields: typing.ClassVar[DatedValueFieldMap] = {
+        'split_date_numerator': DatedValueField(
+            date_field=SplitDataRow.split_date,
+            value_field=SplitDataRow.numerator,
+        ),
+        'split_date_denominator': DatedValueField(
+            date_field=SplitDataRow.split_date,
+            value_field=SplitDataRow.denominator,
+        ),
+    }
     # every field is listed, so any new field needs its own method:
     # (several splits in the same period compound)
     downscale_consolidation_methods: typing.ClassVar[ConsolidationMethodMap] = {

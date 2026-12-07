@@ -240,6 +240,65 @@ To add fields to a built-in data block instead, subclass it and map the prefix o
 
 The extension then replaces the extended entity everywhere in the data block, so its rows keep the inherited columns (e.g., ``m_close``) and the main entity stays the same. The data provider toolkit also names the inherited fields' columns after the extension, as long as its methods receive the data block. Here the new field needs its own downscale consolidation method, as ``MarketDailyDataBlock`` lists one for each field, while an extension of an entity with a key of its own (e.g., ``FundamentalDataRowBalanceSheet``) gets the entity's method for its new fields.
 
+Some columns hold values that show on another date than the one keying their rows, like the dividends paid on their payment dates, while their rows are keyed by their ex-dividend dates. Declare those columns in the data block's ``dated_value_fields``, mapping each column name, without its prefix, to a ``DatedValueField`` with the field holding its values, and the date or datetime field whose dates show them:
+
+.. code-block:: python
+
+   import dataclasses
+   import datetime
+   import decimal
+   import typing
+
+   from kaxanuk.data_curator import clock_sync_methods
+   from kaxanuk.data_curator.data_blocks.base_data_block import BaseDataBlock, DatedValueField
+   from kaxanuk.data_curator.entities import BaseDataEntity, ClockSpec, MainIdentifier
+
+   @dataclasses.dataclass(frozen=True, slots=True)
+   class EarningsRow(BaseDataEntity):
+       period_end_date: datetime.date          # the end of the fiscal quarter the row describes
+       report_date: datetime.date | None       # the date the earnings got reported
+       eps: decimal.Decimal | None
+       revenue: decimal.Decimal | None
+
+   @dataclasses.dataclass(frozen=True, slots=True)
+   class Earnings(BaseDataEntity):
+       main_identifier: MainIdentifier
+       clock_spec: ClockSpec
+       rows: dict[str, EarningsRow]            # keyed by their 'YYYY-MM-DD' period end date
+
+   class EarningsDataBlock(BaseDataBlock):
+       clock_downscale_method = clock_sync_methods.DownscaleMethods.group_by_next_period_end
+       clock_spec_field = Earnings.clock_spec
+       clock_sync_field = EarningsRow.period_end_date
+       clock_upscale_method = None
+       dated_value_fields: typing.ClassVar = {
+           'report_date_eps': DatedValueField(
+               date_field=EarningsRow.report_date,
+               value_field=EarningsRow.eps,
+           ),
+           'report_date_revenue': DatedValueField(
+               date_field=EarningsRow.report_date,
+               value_field=EarningsRow.revenue,
+           ),
+       }
+       downscale_consolidation_methods: typing.ClassVar = {
+           EarningsRow: clock_sync_methods.ConsolidationMethods.infill_last,
+       }
+       grouping_identifier_field = Earnings.main_identifier
+       main_entity = Earnings
+       prefix_entity_map: typing.ClassVar = {
+           'e': EarningsRow,
+       }
+       rows_field = Earnings.rows
+
+The block's columns are then ``e_report_date_eps`` and ``e_report_date_revenue``, each showing the earnings of a quarter from the day they got reported, which the ``infill_last`` consolidation method carries forward until the next report. The provider sets the rows' ``clock_spec`` to ``ClockSpec(reference_period=ReferencePeriods.DAY, periods_per_row=0)``, as the report dates are instants.
+
+- A data block declaring ``dated_value_fields`` only exposes the columns it declares, so the other fields of its rows, like ``period_end_date``, don't get columns of their own, and it can only map a single prefix. The built-in ``DividendsDataBlock`` and ``SplitsDataBlock`` declare theirs the same way, naming each column after its date and value fields (e.g., ``d_payment_date_dividend``).
+- The column names have to be lowercase identifiers, and both fields have to belong to the rows' entity, the one holding the ``clock_sync_field``, or to one of its parents. The date field has to be typed as a date or datetime, allowing ``None`` for the rows missing it, whose values then never show. Defining the class raises a ``TypeError`` otherwise.
+- Each column's values get consolidated with the downscale consolidation method of its value field.
+
+Every data block's ``get_column_fields()`` method returns all the columns it exposes, keyed by their full name, with the ``DatedValueField`` of each one. The columns of the data blocks without ``dated_value_fields`` are all their prefix entities' fields, dated by their ``clock_sync_field``, except for the fields holding other entities, like the statements of ``FundamentalDataRow``. The ``ColumnBuilder`` builds the columns from it, and the data provider pages list them from it too, alongside the tags each provider's ``get_data_block_endpoint_tag_map`` maps to their fields.
+
 Choose the Master Clock
 ~~~~~~~~~~~~~~~~~~~~~~~
 

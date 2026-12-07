@@ -6,7 +6,11 @@ import pyarrow
 import pytest
 
 from kaxanuk.data_curator import clock_sync_methods
-from kaxanuk.data_curator.data_blocks.base_data_block import BaseDataBlock
+from kaxanuk.data_curator.data_blocks.base_data_block import (
+    BaseDataBlock,
+    DatedValueField,
+)
+from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
 from kaxanuk.data_curator.data_blocks.market_daily import (
     MarketDailyDataBlock,
     MarketDataDailyRow,
@@ -117,6 +121,32 @@ class ExampleLabeledDataBlock(BaseDataBlock):
         'labeled': entities.ExampleLabeledRow,
     }
     rows_field = entities.ExampleLabeledRows.rows
+
+
+class ExampleReleasesDataBlock(BaseDataBlock):
+    """
+    Data block with its rows keyed by the periods they describe, exposing their values on their release dates.
+    """
+
+    clock_downscale_method = clock_sync_methods.DownscaleMethods.group_by_calendar_period
+    clock_spec_field = entities.ExampleReleaseRows.clock_spec
+    clock_sync_field = entities.ExampleReleaseRow.period_date
+    clock_upscale_method = clock_sync_methods.UpscaleMethods.infill_from_timestamp
+    dated_value_fields: typing.ClassVar = {
+        'value': DatedValueField(
+            date_field=entities.ExampleReleaseRow.release_date,
+            value_field=entities.ExampleReleaseRow.value,
+        ),
+    }
+    downscale_consolidation_methods: typing.ClassVar = {
+        entities.ExampleReleaseRow: clock_sync_methods.ConsolidationMethods.last,
+    }
+    grouping_identifier_field = None
+    main_entity = entities.ExampleReleaseRows
+    prefix_entity_map: typing.ClassVar = {
+        'releases': entities.ExampleReleaseRow,
+    }
+    rows_field = entities.ExampleReleaseRows.rows
 
 
 class ExampleMiniFundamentalsDataBlock(BaseDataBlock):
@@ -315,6 +345,16 @@ class TestDunderInitSubclass:
                 main_entity = entities.ExampleBlockEntity
                 prefix_entity_map: typing.ClassVar = {
                     'example': entities.ExampleSubentity2,
+                }
+
+    def test_invalid_dated_value_fields(self):
+        with pytest.raises(TypeError):
+            class InvalidDataBlock(ExampleReleasesDataBlock):
+                dated_value_fields: typing.ClassVar = {
+                    'label': DatedValueField(
+                        date_field=entities.ExampleReleaseRow.label,
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
                 }
 
     def test_noncallable_clock_downscale_method(self):
@@ -537,6 +577,66 @@ class TestConvertValueToType:
         )
 
         assert result == datetime.date(2026, 11, 20)
+
+
+class TestGetColumnFields:
+    def test_fields_dated_by_clock_sync_field(self):
+        result = ExampleDatedDataBlock.get_column_fields()
+        expected = {
+            'dated_date': DatedValueField(
+                date_field=entities.ExampleDatedRow.date,
+                value_field=entities.ExampleDatedRow.date,
+            ),
+            'dated_value': DatedValueField(
+                date_field=entities.ExampleDatedRow.date,
+                value_field=entities.ExampleDatedRow.value,
+            ),
+        }
+
+        assert result == expected
+
+    def test_columns_of_every_prefix(self):
+        result = ExampleDataBlock.get_column_fields()
+        expected = {
+            'example_id',
+            'example_name',
+            'examplesub_id',
+            'examplesub_name',
+        }
+
+        assert set(result) == expected
+
+    def test_subentity_field_dated_by_clock_sync_field(self):
+        result = ExampleDataBlock.get_column_fields()
+
+        assert result['examplesub_name'].date_field is entities.ExampleSubentity2.id
+
+    def test_extension_field(self):
+        result = ExampleDatedExtensionDataBlock.get_column_fields()
+
+        assert result['dated_extra'].value_field is entities.ExampleExtendedDatedRow.extra
+
+    def test_field_holding_subentity_unavailable(self):
+        result = FundamentalsDataBlock.get_column_fields()
+
+        assert 'f_balance_sheet' not in result
+
+    def test_dated_value_columns(self):
+        result = ExampleReleasesDataBlock.get_column_fields()
+        expected = {
+            'releases_value': DatedValueField(
+                date_field=entities.ExampleReleaseRow.release_date,
+                value_field=entities.ExampleReleaseRow.value,
+            ),
+        }
+
+        assert result == expected
+
+    def test_result_copy(self):
+        result = ExampleDatedDataBlock.get_column_fields()
+        result.clear()
+
+        assert len(ExampleDatedDataBlock.get_column_fields()) == 2
 
 
 class TestGetDownscaleConsolidationMethod:
@@ -1329,6 +1429,202 @@ class TestPrivateValidateClockSpecField:
                 clock_spec_field='clock_spec',
                 data_block_name='ExampleDatedDataBlock',
                 main_entity=entities.ExampleDatedRows,
+            )
+
+
+class TestPrivateValidateDatedValueFields:
+    def test_valid_fields(self):
+        result = BaseDataBlock._validate_dated_value_fields(
+            clock_sync_entity=entities.ExampleReleaseRow,
+            data_block_name='ExampleDataBlock',
+            dated_value_fields={
+                'value': DatedValueField(
+                    date_field=entities.ExampleReleaseRow.release_date,
+                    value_field=entities.ExampleReleaseRow.value,
+                ),
+            },
+            prefix_entity_map={
+                'releases': entities.ExampleReleaseRow,
+            },
+        )
+
+        assert result is None
+
+    def test_datetime_date_field(self):
+        result = BaseDataBlock._validate_dated_value_fields(
+            clock_sync_entity=entities.ExampleReleaseRow,
+            data_block_name='ExampleDataBlock',
+            dated_value_fields={
+                'value': DatedValueField(
+                    date_field=entities.ExampleReleaseRow.release_time,
+                    value_field=entities.ExampleReleaseRow.value,
+                ),
+            },
+            prefix_entity_map={
+                'releases': entities.ExampleReleaseRow,
+            },
+        )
+
+        assert result is None
+
+    def test_inherited_fields(self):
+        result = BaseDataBlock._validate_dated_value_fields(
+            clock_sync_entity=entities.ExampleExtendedDatedRow,
+            data_block_name='ExampleDataBlock',
+            dated_value_fields={
+                'date_value': DatedValueField(
+                    date_field=entities.ExampleDatedRow.date,
+                    value_field=entities.ExampleDatedRow.value,
+                ),
+            },
+            prefix_entity_map={
+                'dated': entities.ExampleExtendedDatedRow,
+            },
+        )
+
+        assert result is None
+
+    def test_empty_with_several_prefixes(self):
+        result = BaseDataBlock._validate_dated_value_fields(
+            clock_sync_entity=entities.ExampleSubentity2,
+            data_block_name='ExampleDataBlock',
+            dated_value_fields={},
+            prefix_entity_map={
+                'example': entities.ExampleSubentity2,
+                'examplesub': entities.ExampleSubentity3,
+            },
+        )
+
+        assert result is None
+
+    def test_not_dict(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields=(
+                    DatedValueField(
+                        date_field=entities.ExampleReleaseRow.release_date,
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
+                ),
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_several_prefixes(self):
+        # The other prefix's columns would be dated by the row keys
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleSubentity2,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'name': DatedValueField(
+                        date_field=entities.ExampleSubentity2.id,
+                        value_field=entities.ExampleSubentity2.name,
+                    ),
+                },
+                prefix_entity_map={
+                    'example': entities.ExampleSubentity2,
+                    'examplesub': entities.ExampleSubentity3,
+                },
+            )
+
+    def test_uppercase_name(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'Value': DatedValueField(
+                        date_field=entities.ExampleReleaseRow.release_date,
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_name_not_identifier(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'released-value': DatedValueField(
+                        date_field=entities.ExampleReleaseRow.release_date,
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_not_dated_value_field(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'value': (
+                        entities.ExampleReleaseRow.release_date,
+                        entities.ExampleReleaseRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_field_of_another_entity(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'value': DatedValueField(
+                        date_field=entities.ExampleReleaseRow.release_date,
+                        value_field=entities.ExampleDatedRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_value_that_is_not_field(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'value': DatedValueField(
+                        date_field='release_date',
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
+            )
+
+    def test_date_field_not_typed_as_date(self):
+        with pytest.raises(TypeError):
+            BaseDataBlock._validate_dated_value_fields(
+                clock_sync_entity=entities.ExampleReleaseRow,
+                data_block_name='ExampleDataBlock',
+                dated_value_fields={
+                    'value': DatedValueField(
+                        date_field=entities.ExampleReleaseRow.label,
+                        value_field=entities.ExampleReleaseRow.value,
+                    ),
+                },
+                prefix_entity_map={
+                    'releases': entities.ExampleReleaseRow,
+                },
             )
 
 

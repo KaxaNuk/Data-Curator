@@ -73,6 +73,10 @@ myst_enable_extensions = [
     'tasklist',
 ]
 
+# Titles of the data provider pages' column sections, replacing the ones derived from the data blocks' class names,
+# keyed by the prefix of the section's columns, for example {'m': 'Market Data'}
+provider_columns_title_overrides: dict[str, str] = {}
+
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
 

@@ -45,7 +45,6 @@ from kaxanuk.data_curator.services.column_builder import (
     ClockedDataBlockRows,
     ColumnBuilder,
     CompletedColumns,
-    DatedFactorColumn,
 )
 from .fixtures import (
     calculations,
@@ -64,6 +63,10 @@ DAILY_CLOCK_SPEC = ClockSpec(
 EVENT_CLOCK_SPEC = ClockSpec(
     reference_period=ReferencePeriods.DAY,
     periods_per_row=0,
+)
+MONTHLY_CLOCK_SPEC = ClockSpec(
+    reference_period=ReferencePeriods.MONTH,
+    periods_per_row=1,
 )
 QUARTERLY_CLOCK_SPEC = ClockSpec(
     reference_period=ReferencePeriods.MONTH,
@@ -334,10 +337,11 @@ def example_clocked_rows_by_block(
     example_entity_rows_dividend_data,
     example_entity_rows_fundamental_data,
     example_entity_rows_market_data,
+    example_entity_rows_release_data,
     example_entity_rows_split_data,
     example_master_clock_column,
 ):
-    # Each built-in data block's rows, with the clocks the ColumnBuilder builds for them
+    # Each data block's rows, with the clocks the ColumnBuilder builds for them
     return {
         DividendsDataBlock: ClockedDataBlockRows(
             clocks=ColumnBuilder._build_data_block_clocks(
@@ -368,6 +372,16 @@ def example_clocked_rows_by_block(
                 rows=example_entity_rows_market_data,
             ),
             rows=tuple(example_entity_rows_market_data.values()),
+        ),
+        data_blocks.ReleasesDataBlock: ClockedDataBlockRows(
+            clocks=ColumnBuilder._build_data_block_clocks(
+                clock_spec=MONTHLY_CLOCK_SPEC,
+                data_block=data_blocks.ReleasesDataBlock,
+                master_clock_column=example_master_clock_column,
+                master_clock_data_block=MarketDailyDataBlock,
+                rows=example_entity_rows_release_data,
+            ),
+            rows=tuple(example_entity_rows_release_data.values()),
         ),
         SplitsDataBlock: ClockedDataBlockRows(
             clocks=ColumnBuilder._build_data_block_clocks(
@@ -436,6 +450,27 @@ def example_entity_rows_dividend_data():
             payment_date=datetime.date(2020, 2, 1),
             dividend=decimal.Decimal('0.69'),
             dividend_split_adjusted=decimal.Decimal('0.88'),
+        ),
+    }
+
+
+@pytest.fixture(scope="module")
+def example_entity_rows_release_data():
+    # Keyed by the months the values describe, with November's revision and December's release on January 3rd
+    return {
+        '2019-11-01': data_blocks.ReleaseRow(
+            period_date=datetime.date(2019, 11, 1),
+            first_release_date=datetime.date(2019, 12, 6),
+            first_release=decimal.Decimal('1.5'),
+            second_release_date=datetime.date(2020, 1, 3),
+            second_release=decimal.Decimal('1.7'),
+        ),
+        '2019-12-01': data_blocks.ReleaseRow(
+            period_date=datetime.date(2019, 12, 1),
+            first_release_date=datetime.date(2020, 1, 3),
+            first_release=decimal.Decimal('2.5'),
+            second_release_date=None,
+            second_release=None,
         ),
     }
 
@@ -533,7 +568,7 @@ class TestPrivateBuildDataBlockClocks:
 
         assert result['filing_date'].reference_array.equals(expected)
 
-    def test_dated_factor_date_fields(
+    def test_dated_value_date_fields(
         self,
         example_entity_rows_dividend_data,
         example_master_clock_column,
@@ -554,7 +589,7 @@ class TestPrivateBuildDataBlockClocks:
 
         assert set(result) == expected
 
-    def test_dated_factor_date_field_values(
+    def test_dated_value_date_field_values(
         self,
         example_entity_rows_dividend_data,
         example_master_clock_column,
@@ -572,6 +607,26 @@ class TestPrivateBuildDataBlockClocks:
         ])
 
         assert result['payment_date'].reference_array.equals(expected)
+
+    def test_clock_sync_field_without_columns(
+        self,
+        example_entity_rows_release_data,
+        example_master_clock_column,
+    ):
+        # The rows are keyed by their periods, but every column is dated by a release date
+        result = ColumnBuilder._build_data_block_clocks(
+            clock_spec=MONTHLY_CLOCK_SPEC,
+            data_block=data_blocks.ReleasesDataBlock,
+            master_clock_column=example_master_clock_column,
+            master_clock_data_block=MarketDailyDataBlock,
+            rows=example_entity_rows_release_data,
+        )
+        expected = {
+            'first_release_date',
+            'second_release_date',
+        }
+
+        assert set(result) == expected
 
 
 class TestPrivateBuildMasterClockColumn:
@@ -690,94 +745,110 @@ class TestPrivateBuildReferenceClockColumn:
 
 
 class TestPrivateCalculateColumnExtractors:
-    def test_main_row_entity(self):
+    def test_main_row_entity_field(self):
         result = ColumnBuilder._calculate_column_extractors([MarketDailyDataBlock])
 
-        assert result['m'].subentity_field_name is None
+        assert result['m']['m_close'].field_name == 'close'
 
-    def test_subentity(self):
+    def test_main_row_entity_field_without_subfield(self):
+        result = ColumnBuilder._calculate_column_extractors([MarketDailyDataBlock])
+
+        assert result['m']['m_close'].subfield_name is None
+
+    def test_subentity_field(self):
         result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
 
-        assert result['fbs'].subentity_field_name == 'balance_sheet'
+        assert result['fbs']['fbs_assets'].field_name == 'balance_sheet'
 
-    def test_dated_factor_entity(self):
+    def test_subentity_subfield(self):
+        result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
+
+        assert result['fbs']['fbs_assets'].subfield_name == 'assets'
+
+    def test_subentity_holder_unavailable_as_column(self):
+        result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
+
+        assert 'f_balance_sheet' not in result['f']
+
+    def test_dated_value_columns(self):
         result = ColumnBuilder._calculate_column_extractors([DividendsDataBlock])
-        expected = frozenset({
-            'declaration_date_dividend',
-            'declaration_date_dividend_split_adjusted',
-            'ex_dividend_date_dividend',
-            'ex_dividend_date_dividend_split_adjusted',
-            'record_date_dividend',
-            'record_date_dividend_split_adjusted',
-            'payment_date_dividend',
-            'payment_date_dividend_split_adjusted',
-        })
+        expected = {
+            'd_declaration_date_dividend',
+            'd_declaration_date_dividend_split_adjusted',
+            'd_ex_dividend_date_dividend',
+            'd_ex_dividend_date_dividend_split_adjusted',
+            'd_record_date_dividend',
+            'd_record_date_dividend_split_adjusted',
+            'd_payment_date_dividend',
+            'd_payment_date_dividend_split_adjusted',
+        }
 
-        assert result['d'].valid_column_names == expected
+        assert set(result['d']) == expected
 
     def test_data_block(self):
         result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
 
-        assert result['fbs'].data_block is FundamentalsDataBlock
+        assert result['fbs']['fbs_assets'].data_block is FundamentalsDataBlock
 
     def test_entity_method_unavailable_as_column(self):
         result = ColumnBuilder._calculate_column_extractors([MarketDailyDataBlock])
 
-        assert '__init__' not in result['m'].valid_column_names
+        assert 'm___init__' not in result['m']
 
     def test_field_consolidation_method(self):
         result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
 
-        assert result['fis'].consolidation_methods['revenues'] is clock_sync_methods.ConsolidationMethods.sum
+        assert result['fis']['fis_revenues'].consolidation_method is clock_sync_methods.ConsolidationMethods.sum
 
-    def test_dated_factor_consolidation_method(self):
+    def test_dated_value_consolidation_method(self):
         # The column's values are its value field's, so they get consolidated like it
         result = ColumnBuilder._calculate_column_extractors([SplitsDataBlock])
 
         assert (
-            result['s'].consolidation_methods['split_date_numerator']
+            result['s']['s_split_date_numerator'].consolidation_method
             is clock_sync_methods.ConsolidationMethods.product
         )
 
-    def test_dated_factor_columns(self):
-        result = ColumnBuilder._calculate_column_extractors([SplitsDataBlock])
-        expected = {
-            'split_date_numerator': DatedFactorColumn(
-                date_field=SplitDataRow.split_date,
-                value_field=SplitDataRow.numerator,
-            ),
-            'split_date_denominator': DatedFactorColumn(
-                date_field=SplitDataRow.split_date,
-                value_field=SplitDataRow.denominator,
-            ),
-        }
+    def test_field_dated_by_clock_sync_field(self):
+        result = ColumnBuilder._calculate_column_extractors([FundamentalsDataBlock])
 
-        assert result['s'].dated_factor_columns == expected
+        assert result['fis']['fis_revenues'].date_field_name == 'filing_date'
 
-    def test_extended_main_row_entity(self):
+    def test_dated_value_date_field(self):
+        result = ColumnBuilder._calculate_column_extractors([DividendsDataBlock])
+
+        assert result['d']['d_payment_date_dividend'].date_field_name == 'payment_date'
+
+    def test_dated_value_value_field(self):
+        result = ColumnBuilder._calculate_column_extractors([DividendsDataBlock])
+
+        assert result['d']['d_payment_date_dividend'].field_name == 'dividend'
+
+    def test_extended_main_row_entity_field(self):
         result = ColumnBuilder._calculate_column_extractors([data_blocks.ExtendedMarketDailyDataBlock])
 
-        assert result['m'].subentity_field_name is None
+        assert result['m']['m_short_interest'].field_name == 'short_interest'
 
-    def test_extended_subentity(self):
+    def test_extended_subentity_field(self):
         result = ColumnBuilder._calculate_column_extractors([data_blocks.ExtendedFundamentalsDataBlock])
 
-        assert result['fbs'].subentity_field_name == 'balance_sheet'
+        assert result['fbs']['fbs_crypto_assets'].field_name == 'balance_sheet'
 
-    def test_extended_dated_factor_entity(self):
+    def test_extended_dated_value_entity(self):
+        # The extension's new field isn't a column, as the block declares its own dated value columns
         result = ColumnBuilder._calculate_column_extractors([data_blocks.ExtendedDividendsDataBlock])
-        expected = frozenset({
-            'declaration_date_dividend',
-            'declaration_date_dividend_split_adjusted',
-            'ex_dividend_date_dividend',
-            'ex_dividend_date_dividend_split_adjusted',
-            'record_date_dividend',
-            'record_date_dividend_split_adjusted',
-            'payment_date_dividend',
-            'payment_date_dividend_split_adjusted',
-        })
+        expected = {
+            'd_declaration_date_dividend',
+            'd_declaration_date_dividend_split_adjusted',
+            'd_ex_dividend_date_dividend',
+            'd_ex_dividend_date_dividend_split_adjusted',
+            'd_record_date_dividend',
+            'd_record_date_dividend_split_adjusted',
+            'd_payment_date_dividend',
+            'd_payment_date_dividend_split_adjusted',
+        }
 
-        assert result['d'].valid_column_names == expected
+        assert set(result['d']) == expected
 
 
 class TestPrivateCalculateFieldTimestamps:
@@ -1062,31 +1133,6 @@ class TestPrivateGetClockFieldArrowType:
         assert result == pyarrow.timestamp('us')
 
 
-class TestPrivateGetDatedFactorColumns:
-    def test_date_and_value_field_combinations(self):
-        result = ColumnBuilder._get_dated_factor_columns(
-            (
-                SplitDataRow.split_date,
-            ),
-            (
-                SplitDataRow.numerator,
-                SplitDataRow.denominator,
-            ),
-        )
-        expected = {
-            'split_date_numerator': DatedFactorColumn(
-                date_field=SplitDataRow.split_date,
-                value_field=SplitDataRow.numerator,
-            ),
-            'split_date_denominator': DatedFactorColumn(
-                date_field=SplitDataRow.split_date,
-                value_field=SplitDataRow.denominator,
-            ),
-        }
-
-        assert result == expected
-
-
 class TestPrivateGetEntityClockSpec:
     def test_clock_spec_held_by_clock_spec_field(self):
         result = ColumnBuilder._get_entity_clock_spec(
@@ -1095,32 +1141,6 @@ class TestPrivateGetEntityClockSpec:
         )
 
         assert result is data_block_entities.MARKET_DATA.clock_spec
-
-
-class TestPrivateGetEntityFieldNames:
-    def test_existing_field(self):
-        assert (
-            'field_str'
-            in ColumnBuilder._get_entity_field_names(
-                entities.ExampleEntity
-            )
-        )
-
-    def test_missing_field(self):
-        assert (
-            'nonexistent_field'
-            not in ColumnBuilder._get_entity_field_names(
-                entities.ExampleEntity
-            )
-        )
-
-    def test_method(self):
-        assert (
-            '__init__'
-            not in ColumnBuilder._get_entity_field_names(
-                entities.ExampleEntity
-            )
-        )
 
 
 class TestPrivateGetFieldFromRow:
@@ -1555,6 +1575,79 @@ class TestPrivateProcessColumn:
                 column_extractors=ColumnBuilder._calculate_column_extractors([DividendsDataBlock]),
                 master_clock_column=example_master_clock_column,
             )
+
+    def test_d_column_of_field_without_dated_value_column(
+        self,
+        example_clocked_rows_by_block,
+        example_master_clock_column,
+    ):
+        # The dividends block only exposes its dated value columns, which the error lists
+        with pytest.raises(
+            ColumnBuilderUnavailableEntityFieldError,
+            match='d_ex_dividend_date_dividend',
+        ):
+            ColumnBuilder._process_column(
+                'd_dividend',
+                {},
+                calculated_columns={},
+                clocked_rows_by_block=example_clocked_rows_by_block,
+                column_extractors=ColumnBuilder._calculate_column_extractors([DividendsDataBlock]),
+                master_clock_column=example_master_clock_column,
+            )
+
+    def test_r_column_dated_by_first_releases(
+        self,
+        example_clocked_rows_by_block,
+        example_entity_rows_release_data,
+        example_master_clock_column,
+    ):
+        # December's value only shows from its release on January 3rd
+        result = ColumnBuilder._process_column(
+            'r_first_release',
+            {},
+            calculated_columns={},
+            clocked_rows_by_block=example_clocked_rows_by_block,
+            column_extractors=ColumnBuilder._calculate_column_extractors([data_blocks.ReleasesDataBlock]),
+            master_clock_column=example_master_clock_column,
+        )
+        expected_column = DataColumn.load([
+            example_entity_rows_release_data['2019-11-01'].first_release,
+            example_entity_rows_release_data['2019-12-01'].first_release,
+            example_entity_rows_release_data['2019-12-01'].first_release,
+        ])
+
+        assert DataColumn.fully_equal(
+            result,
+            expected_column,
+            equal_nulls=True
+        )
+
+    def test_r_column_dated_by_second_releases(
+        self,
+        example_clocked_rows_by_block,
+        example_entity_rows_release_data,
+        example_master_clock_column,
+    ):
+        # November's revision only shows from January 3rd, and December's hasn't been released
+        result = ColumnBuilder._process_column(
+            'r_second_release',
+            {},
+            calculated_columns={},
+            clocked_rows_by_block=example_clocked_rows_by_block,
+            column_extractors=ColumnBuilder._calculate_column_extractors([data_blocks.ReleasesDataBlock]),
+            master_clock_column=example_master_clock_column,
+        )
+        expected_column = DataColumn.load([
+            None,
+            example_entity_rows_release_data['2019-11-01'].second_release,
+            example_entity_rows_release_data['2019-11-01'].second_release,
+        ])
+
+        assert DataColumn.fully_equal(
+            result,
+            expected_column,
+            equal_nulls=True
+        )
 
     def test_column_of_data_block_without_entity(
         self,

@@ -110,6 +110,22 @@ class ExampleLabeledRows(BaseDataEntity):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class ExampleReleaseRow(BaseDataEntity):
+    # the start of the period the row's values describe, which keys the row:
+    period_date: datetime.date
+    release_date: datetime.date | None
+    release_time: datetime.datetime | None
+    label: str | None
+    value: decimal.Decimal | None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ExampleReleaseRows(BaseDataEntity):
+    clock_spec: ClockSpec
+    rows: dict[str, ExampleReleaseRow]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class ExampleExtendedDatedRows(BaseDataEntity):
     clock_spec: ClockSpec
     rows: dict[str, ExampleExtendedDatedRow]

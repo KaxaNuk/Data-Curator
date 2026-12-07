@@ -1,44 +1,32 @@
-import contextlib
+"""
+Sphinx extension generating the LSEG Workspace data provider page from the provider's own field maps.
+
+The column tables come from the provider_columns extension, so the page always lists the columns of the data blocks
+LSEG supplies and the TR fields filling them, and the text around them is kept here. The provider maps its fields to
+the column names of LSEG's responses, so the TR field each of those columns comes from is looked up in the provider's
+*_FIELDS_LIST attributes.
+"""
+
+import functools
 import importlib.util
-import inspect
+import pathlib
 import re
 import sys
 import types
-from pathlib import Path
-from typing import Any
+import typing
 
-from sphinx.application import Sphinx
-from sphinx.util import logging
+import sphinx.application
+import sphinx.util.logging
 
-logger = logging.getLogger(__name__)
+import provider_columns
 
-PROJECT_ROOT = (Path(__file__).parent / '..' / '..').resolve()
-LSEG_PATH = PROJECT_ROOT / 'src' / 'kaxanuk' / 'data_curator' / 'data_providers' / 'lseg_workspace.py'
-LSEG_MODULE = 'kaxanuk.data_curator.data_providers.lseg_workspace'
 
-SECTION_ORDER = [
-    "Market Data",
-    "Dividends",
-    "Splits",
-    "Fundamentals",
-    "Income",
-    "Balance Sheet",
-    "Cash Flow",
-]
-
-ENTITY_CLASS_TO_SECTION: dict[str, tuple[str, str]] = {
-    "FundamentalDataRow":                ("Fundamentals",  "f_"),
-    "FundamentalDataRowIncomeStatement": ("Income",        "fis_"),
-    "FundamentalDataRowBalanceSheet":    ("Balance Sheet", "fbs_"),
-    "FundamentalDataRowCashFlow":        ("Cash Flow",     "fcf_"),
-}
-
+CALCULATED_MARKER = '*(calculated internally)*'
 # Maps each LSEG API response column name to its position inside the
 # corresponding *_FIELDS_LIST on LsegWorkspace.
 # None = field is computed internally by the Data Curator; no LSEG TR field.
 # Update this dict when a new column is added to lseg_workspace.py.
-_COLUMN_FIELDS_LIST_POS: dict[str, tuple[str, int] | None] = {
-
+COLUMN_FIELDS_LIST_POSITIONS: dict[str, tuple[str, int] | None] = {
     # ── Market Data ───────────────────────────────────────────────────────────
     # Source: MARKET_DATA_FIELDS_LIST
     "Date": ("MARKET_DATA_FIELDS_LIST", 0),
@@ -327,256 +315,12 @@ _COLUMN_FIELDS_LIST_POS: dict[str, tuple[str, int] | None] = {
     "Depreciation Depletion & Amortization - Cash Flow":
         ("CASH_FLOW_FIELDS_LIST", 37),
 }
-
-
-# --- LOADER FUNCTIONS ---
-
-def _setup_lseg_mocks() -> list[str]:
-    to_mock = ['lseg', 'lseg.data', 'lseg.data.errors']
-    mocked: list[str] = []
-    for name in to_mock:
-        if name not in sys.modules:
-            mock_mod = types.ModuleType(name)
-            if name == 'lseg.data.errors':
-                mock_mod.LDError = type('LDError', (Exception,), {})  # type: ignore[attr-defined]
-            sys.modules[name] = mock_mod
-            mocked.append(name)
-    lseg_mod = sys.modules.get('lseg')
-    if lseg_mod is not None and not hasattr(lseg_mod, 'data'):
-        lseg_mod.data = sys.modules['lseg.data']  # type: ignore[attr-defined]
-    lseg_data_mod = sys.modules.get('lseg.data')
-    if lseg_data_mod is not None and not hasattr(lseg_data_mod, 'errors'):
-        lseg_data_mod.errors = sys.modules['lseg.data.errors']  # type: ignore[attr-defined]
-    return mocked
-
-
-def _teardown_lseg_mocks(mocked: list[str]) -> None:
-    for name in mocked:
-        sys.modules.pop(name, None)
-
-
-def load_lseg_module() -> types.ModuleType | None:
-    mocked = _setup_lseg_mocks()
-    try:
-        spec = importlib.util.spec_from_file_location(LSEG_MODULE, LSEG_PATH)
-        if spec and spec.loader:
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            logger.info("Successfully loaded LSEG module: %s", module.__file__)
-            return module
-        return None
-    except FileNotFoundError:
-        logger.error("Could not find file %s", LSEG_PATH)
-        return None
-    except (ImportError, SyntaxError, AttributeError) as e:
-        logger.error("Error loading lseg_workspace.py: %s", e)
-        return None
-    finally:
-        _teardown_lseg_mocks(mocked)
-
-
-# --- FIELD INTROSPECTION ---
-
-def build_entity_field_name_map(
-    lseg_module: types.ModuleType,
-) -> dict[Any, tuple[str, str]]:
-    """entity_field_value -> (field_name, class_name). First definition wins."""
-    field_map: dict[Any, tuple[str, str]] = {}
-    target_entities = [
-        "DividendDataRow",
-        "FundamentalDataRow",
-        "FundamentalDataRowBalanceSheet",
-        "FundamentalDataRowCashFlow",
-        "FundamentalDataRowIncomeStatement",
-        "MarketDataDailyRow",
-        "SplitDataRow",
-    ]
-    for entity_name in target_entities:
-        cls = getattr(lseg_module, entity_name, None)
-        if cls is None:
-            continue
-        for attr_name, attr_value in inspect.getmembers(cls):
-            with contextlib.suppress(TypeError):
-                if attr_value not in field_map:
-                    field_map[attr_value] = (attr_name, entity_name)
-    return field_map
-
-
-def _simplify_tr_tag(template: str | None) -> str | None:
-    """
-    Strip date-range parameters (SDate, EDate, Frq) from a TR field template,
-    keeping all semantic parameters (Adjusted, CAEventType, Period, ...).
-
-    'TR.CLOSEPRICE(SDate={s},Frq=D,EDate={e},Adjusted=0)' -> 'TR.CLOSEPRICE(Adjusted=0)'
-    'TR.CLOSEPRICE(SDate={s},Frq=D,EDate={e}).date'       -> 'TR.CLOSEPRICE.date'
-    'TR.F.EBIT(Period=FQ0,SDate={s},EDate={e},Frq=FQ)'    -> 'TR.F.EBIT(Period=FQ0)'
-    'TR.Volume(SDate={s},Frq=D,EDate={e})'                -> 'TR.Volume'
-    """
-    if template is None:
-        return None
-    m = re.match(r'^(.+?)(\([^)]*\))(\.\w+)?$', template)
-    if not m:
-        return template
-    base, params_str, suffix = m.groups()
-    suffix = suffix or ''
-    skip = {'SDate', 'EDate', 'Frq'}
-    kept = [
-        p.strip() for p in params_str[1:-1].split(',')
-        if p.strip() and not ('=' in p and p.split('=')[0].strip() in skip)
-    ]
-    return f"{base}({',' .join(kept)}){suffix}" if kept else f"{base}{suffix}"
-
-
-def _build_column_tr_map(lseg_class: Any) -> dict[str, str | None]:
-    """
-    Build column_name -> simplified TR tag by reading the *_FIELDS_LIST
-    attributes from lseg_class at runtime.
-
-    The TR strings come directly from the FIELDS_LIST items, so any change to
-    those strings in lseg_workspace.py is automatically reflected in the docs.
-    """
-    result: dict[str, str | None] = {}
-    for col_name, pos in _COLUMN_FIELDS_LIST_POS.items():
-        if pos is None:
-            result[col_name] = None          # calculated internally
-            continue
-        list_attr, idx = pos
-        fields_list: list[str] = getattr(lseg_class, list_attr, [])
-        if idx < len(fields_list):
-            result[col_name] = _simplify_tr_tag(fields_list[idx])
-        else:
-            logger.warning(
-                "Index %d out of range for %s (len=%d); column %r will be omitted.",
-                idx, list_attr, len(fields_list), col_name,
-            )
-    return result
-
-
-def get_field_info(
-    value_obj: Any,
-    column_tr_map: dict[str, str | None],
-) -> tuple[str | tuple[str | None, ...] | None, bool]:
-    """
-    Return the simplified TR tag for an endpoint-map value using column_tr_map.
-
-    - Plain string / StrEnum  ->  (tr_tag_or_None, False)
-    - PreprocessedFieldMapping (has .tags list)  ->  (tuple of tr_tags, True)
-    """
-    if isinstance(value_obj, str):
-        col_name = str(value_obj)
-        if col_name not in column_tr_map:
-            logger.warning("Column %r not in _COLUMN_FIELDS_LIST_POS; field omitted.", col_name)
-            return None, False
-        return column_tr_map[col_name], False
-
-    if hasattr(value_obj, 'tags') and isinstance(value_obj.tags, list):
-        tags: list[str | None] = []
-        for t in value_obj.tags:
-            col_name = str(t)
-            if col_name not in column_tr_map:
-                logger.warning("Column %r not in _COLUMN_FIELDS_LIST_POS; field omitted.", col_name)
-            tags.append(column_tr_map.get(col_name))
-        return tuple(tags), True
-
-    col_name = str(value_obj)
-    if col_name not in column_tr_map:
-        logger.warning("Column %r not in _COLUMN_FIELDS_LIST_POS; field omitted.", col_name)
-        return None, False
-    return column_tr_map[col_name], False
-
-
-# --- CORE LOGIC ---
-
-# section -> tag -> set of TR tags (None = calculated internally)
-SectionsData = dict[str, dict[str, set[str | None]]]
-
-
-def _add_entry(
-    sections_data: SectionsData,
-    section: str,
-    tag: str,
-    raw_content: str | tuple[str | None, ...] | None,
-    *,
-    is_list: bool,
-) -> None:
-    if section not in sections_data:
-        return
-    existing = sections_data[section].setdefault(tag, set())
-    if isinstance(raw_content, tuple):
-        existing.update(raw_content)
-    else:
-        existing.add(raw_content)
-
-
-def extract_all_fields(lseg_module: types.ModuleType) -> SectionsData:
-    lseg_class = getattr(lseg_module, "LsegWorkspace", None)
-    if lseg_class is None:
-        logger.error("Could not find LsegWorkspace class.")
-        return {}
-
-    if getattr(lseg_class, "Endpoints", None) is None:
-        logger.error("Could not find Endpoints enum inside LsegWorkspace.")
-        return {}
-
-    # Build the mapping once from the live FIELDS_LISTs in lseg_class
-    column_tr_map = _build_column_tr_map(lseg_class)
-    field_name_map = build_entity_field_name_map(lseg_module)
-    sections_data: SectionsData = {section: {} for section in SECTION_ORDER}
-
-    # -- Market data ---------------------------------------------------------
-    market_map = getattr(lseg_class, "_market_data_endpoint_map", {})
-    for field_mapping in market_map.values():
-        for key_obj, value_obj in field_mapping.items():
-            if key_obj not in field_name_map:
-                continue
-            field_name, _ = field_name_map[key_obj]
-            raw_content, is_list = get_field_info(value_obj, column_tr_map)
-            _add_entry(sections_data, "Market Data", f"m_{field_name}",
-                       raw_content, is_list=is_list)
-
-    # -- Dividend data -------------------------------------------------------
-    dividend_map = getattr(lseg_class, "_dividend_data_endpoint_map", {})
-    for field_mapping in dividend_map.values():
-        for key_obj, value_obj in field_mapping.items():
-            if key_obj not in field_name_map:
-                continue
-            field_name, _ = field_name_map[key_obj]
-            raw_content, is_list = get_field_info(value_obj, column_tr_map)
-            _add_entry(sections_data, "Dividends", f"d_{field_name}",
-                       raw_content, is_list=is_list)
-
-    # -- Split data ----------------------------------------------------------
-    split_map = getattr(lseg_class, "_split_data_endpoint_map", {})
-    for field_mapping in split_map.values():
-        for key_obj, value_obj in field_mapping.items():
-            if key_obj not in field_name_map:
-                continue
-            field_name, _ = field_name_map[key_obj]
-            raw_content, is_list = get_field_info(value_obj, column_tr_map)
-            _add_entry(sections_data, "Splits", f"s_{field_name}",
-                       raw_content, is_list=is_list)
-
-    # -- Fundamental data (income / balance sheet / cash flow / common) ------
-    fundamental_map = getattr(lseg_class, "_fundamental_data_endpoint_map", {})
-    for field_mapping in fundamental_map.values():
-        for key_obj, value_obj in field_mapping.items():
-            if key_obj not in field_name_map:
-                continue
-            field_name, entity_class = field_name_map[key_obj]
-            section_info = ENTITY_CLASS_TO_SECTION.get(entity_class)
-            if section_info is None:
-                continue
-            section, prefix = section_info
-            raw_content, is_list = get_field_info(value_obj, column_tr_map)
-            _add_entry(sections_data, section, f"{prefix}{field_name}",
-                       raw_content, is_list=is_list)
-
-    return sections_data
-
-
-# --- GENERATOR ---
-
-_INTRO_TEXT = """\
+DATE_RANGE_PARAMETERS = frozenset({     # the TR field parameters set for each request, left out of the docs
+    'EDate',
+    'Frq',
+    'SDate',
+})
+INTRO_TEXT = """
 .. _lseg:
 
 LSEG Workspace
@@ -610,7 +354,7 @@ Historical end-of-day time series for a wide range of global instruments, includ
 
 Price fields available per instrument: Open, High, Low, Close, Volume, and VWAP.
 Prices are provided in two variants: unadjusted and split-adjusted.
-See the :ref:`market-data-table` below for the exact TR tags corresponding to each variant.
+See the :ref:`lseg_m_columns` columns below for the exact TR tags corresponding to each variant.
 
 Corporate Actions
 ~~~~~~~~~~~~~~~~~
@@ -628,7 +372,7 @@ Standardized quarterly financial statements for public companies:
 - Cash Flow Statements
 
 All fundamental TR fields use ``Period=FQ0``.
-See the :ref:`fundamentals-table` below for the exact TR tags.
+See the :ref:`lseg_f_columns` columns below for the exact TR tags.
 
 
 .. _lseg_setup:
@@ -665,58 +409,385 @@ In your project's ``Config/.env`` file, add:
 
 When running Data Curator with the LSEG provider, ensure the LSEG Workspace desktop
 application is open and you are signed in before executing any data requests.
-"""
+""".strip()
+LABEL_PREFIX = 'lseg'
+LEGEND_TEXT = """
+Fields marked as *(calculated internally)* are filled by the Data Curator itself, instead of being read from a TR
+field of their own.
+""".strip()
+LOGGER = sphinx.util.logging.getLogger(__name__)
+LSEG_MOCKED_MODULE_NAMES = (
+    'lseg',
+    'lseg.data',
+    'lseg.data.errors',
+)
+LSEG_MODULE_NAME = 'kaxanuk.data_curator.data_providers.lseg_workspace'
+PROJECT_ROOT = (pathlib.Path(__file__).parent / '..' / '..').resolve()
+LSEG_MODULE_PATH = PROJECT_ROOT / 'src' / 'kaxanuk' / 'data_curator' / 'data_providers' / 'lseg_workspace.py'
+PAGE_PATH = pathlib.Path('data_providers') / 'lseg_workspace.rst'
+TAG_HEADER = 'LSEG Field'
 
-_CALCULATED_MARKER = "*(calculated internally)*"
+
+def build_column_tr_tags(lseg_class: type) -> dict[str, str | None]:
+    """
+    Return the simplified TR tag of each LSEG response column, read from the provider's *_FIELDS_LIST attributes.
+
+    The TR tags come straight from the provider's lists, so any change to them is reflected in the docs.
+
+    Parameters
+    ----------
+    lseg_class
+        The LSEG Workspace data provider class
+
+    Returns
+    -------
+    The TR tag of each column, or None for the columns the Data Curator calculates, keyed by the column name
+    """
+    column_tr_tags: dict[str, str | None] = {}
+    for (column_name, position) in COLUMN_FIELDS_LIST_POSITIONS.items():
+        if position is None:
+            column_tr_tags[column_name] = None
+
+            continue
+
+        [fields_list_name, index] = position
+        fields_list = getattr(
+            lseg_class,
+            fields_list_name,
+            [],
+        )
+        if index >= len(fields_list):
+            LOGGER.warning(
+                "Index %d out of range for %s (len=%d); column %r will be shown as is.",
+                index,
+                fields_list_name,
+                len(fields_list),
+                column_name,
+            )
+
+            continue
+
+        column_tr_tags[column_name] = simplify_tr_tag(fields_list[index])
+
+    return column_tr_tags
 
 
-def _format_cell(tr_tags: set[str | None]) -> str:
-    sorted_tags = sorted(tr_tags, key=lambda t: (t is None, t or ""))
-    parts: list[str] = []
-    parts = [_CALCULATED_MARKER if tag is None else f"``{tag}``" for tag in sorted_tags]
-    return " | ".join(parts)
+def format_lseg_sources(
+    sources: provider_columns.FieldSources,
+    *,
+    column_tr_tags: dict[str, str | None],
+) -> list[str]:
+    """
+    Return the definition of a field, joining the TR tags of every LSEG column filling it.
+
+    Parameters
+    ----------
+    sources
+        The LSEG columns filling the field, keyed by the endpoint each of them comes from
+    column_tr_tags
+        The TR tag of each LSEG column, or None for the columns the Data Curator calculates
+
+    Returns
+    -------
+    The reStructuredText of the definition, or no definition if no LSEG column fills the field
+    """
+    formatted_tags = {
+        format_tr_tag(
+            tag,
+            column_tr_tags,
+        )
+        for mapping in sources.values()
+        for tag in provider_columns.get_source_tags(mapping).tags
+    }
+
+    if not formatted_tags:
+        return []
+
+    sorted_tags = sorted(
+        formatted_tags,
+        key=_get_formatted_tag_sort_key,
+    )
+
+    return [
+        ' | '.join(sorted_tags),
+    ]
 
 
-def generate_lseg_fields_rst(app: Sphinx) -> None:
+def format_tr_tag(
+    column_name: str,
+    column_tr_tags: dict[str, str | None],
+) -> str:
+    """
+    Return the TR tag an LSEG column comes from, or the calculated marker if the Data Curator calculates it.
+
+    Parameters
+    ----------
+    column_name
+        The name of the LSEG response column
+    column_tr_tags
+        The TR tag of each LSEG column, or None for the columns the Data Curator calculates
+
+    Returns
+    -------
+    The reStructuredText of the TR tag
+    """
+    if column_name not in column_tr_tags:
+        LOGGER.warning("Column %r not in COLUMN_FIELDS_LIST_POSITIONS; showing it as is.", column_name)
+
+        return f'``{column_name}``'
+
+    tr_tag = column_tr_tags[column_name]
+
+    if tr_tag is None:
+        return CALCULATED_MARKER
+
+    return f'``{tr_tag}``'
+
+
+def generate_lseg_page(app: sphinx.application.Sphinx) -> None:
+    """
+    Write the LSEG Workspace data provider page, with a table of the columns of each data block LSEG supplies.
+
+    Parameters
+    ----------
+    app
+        The Sphinx application building the docs
+    """
     lseg_module = load_lseg_module()
     if lseg_module is None:
-        logger.warning("lseg_workspace.rst will not be regenerated: module load failed.")
+        LOGGER.warning("lseg_workspace.rst will not be regenerated: module load failed.")
+
         return
 
-    sections_data = extract_all_fields(lseg_module)
-    if not sections_data:
-        logger.warning("lseg_workspace.rst will not be regenerated: no field data extracted.")
-        return
-
-    rst_path = Path(app.srcdir) / 'data_providers' / 'lseg_workspace.rst'
-    logger.info("Generating lseg_workspace.rst at: %s", rst_path)
-
-    with rst_path.open('w', encoding='utf-8') as f:
-        f.write(_INTRO_TEXT.strip() + "\n\n")
-
-        for section in SECTION_ORDER:
-            tags_dict = sections_data.get(section)
-            if not tags_dict:
-                continue
-            if section == "Market Data":
-                f.write("\n.. _market-data-table:\n\n")
-            if section == "Fundamentals":
-                f.write("\n.. _fundamentals-table:\n\n")
-            f.write(f"\n{section}\n")
-            f.write(f"{'-' * len(section)}\n\n")
-
-            f.write(".. list-table::\n")
-            f.write("   :header-rows: 1\n\n")
-            f.write("   * - Data Curator Tag\n")
-            f.write("     - LSEG Field\n")
-            for tag in sorted(tags_dict.keys()):
-                tr_tags = tags_dict[tag]
-                if not tr_tags or all(t is None for t in tr_tags):
-                    continue  # omit calculated-only fields from the table
-                f.write(f"   * - {tag}\n")
-                f.write(f"     - {_format_cell(tr_tags)}\n")
-            f.write("\n")
+    lseg_class = lseg_module.LsegWorkspace
+    format_sources = functools.partial(
+        format_lseg_sources,
+        column_tr_tags=build_column_tr_tags(lseg_class),
+    )
+    column_tables_rst = provider_columns.build_column_tables_rst(
+        lseg_class.get_data_block_endpoint_tag_map(),
+        format_sources=format_sources,
+        label_prefix=LABEL_PREFIX,
+        tag_header=TAG_HEADER,
+        title_overrides=provider_columns.get_title_overrides(app),
+    )
+    page_sections = [
+        INTRO_TEXT,
+        column_tables_rst,
+        provider_columns.COLUMNS_LEGEND,
+        LEGEND_TEXT,
+    ]
+    page_path = pathlib.Path(app.srcdir) / PAGE_PATH
+    LOGGER.info("Generating lseg_workspace.rst at: %s", page_path)
+    with page_path.open('w', encoding='utf-8') as page_file:
+        page_file.write(
+            '\n\n'.join(page_sections)
+        )
+        page_file.write('\n')
 
 
-def setup(app: Sphinx) -> dict[str, Any]:
-    app.connect('builder-inited', generate_lseg_fields_rst)
+def load_lseg_module() -> types.ModuleType | None:
+    """
+    Load the LSEG Workspace data provider module from its source file, mocking the lseg-data package if missing.
+
+    Returns
+    -------
+    The loaded module, or None if it couldn't be loaded
+    """
+    mocked_module_names = _setup_lseg_mocks()
+    try:
+        spec = importlib.util.spec_from_file_location(
+            LSEG_MODULE_NAME,
+            LSEG_MODULE_PATH,
+        )
+        if (
+            spec is None
+            or spec.loader is None
+        ):
+            return None
+
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except FileNotFoundError:
+        LOGGER.error("Could not find file %s", LSEG_MODULE_PATH)
+
+        return None
+    except (
+        AttributeError,
+        ImportError,
+        SyntaxError,
+    ) as error:
+        LOGGER.error("Error loading lseg_workspace.py: %s", error)
+
+        return None
+    finally:
+        _teardown_lseg_mocks(mocked_module_names)
+
+    LOGGER.info("Successfully loaded LSEG module: %s", module.__file__)
+
+    return module
+
+
+def setup(app: sphinx.application.Sphinx) -> dict[str, typing.Any]:
+    """
+    Register the generation of the LSEG Workspace page once the builder is ready.
+
+    Parameters
+    ----------
+    app
+        The Sphinx application building the docs
+
+    Returns
+    -------
+    The extension's metadata
+    """
+    app.setup_extension('provider_columns')
+    app.connect(
+        'builder-inited',
+        generate_lseg_page,
+    )
+
+    return {
+        'parallel_read_safe': True,
+        'parallel_write_safe': True,
+        'version': '0.1',
+    }
+
+
+def simplify_tr_tag(template: str) -> str:
+    """
+    Return a TR field template without its date range parameters, keeping all its other parameters.
+
+    For example:
+    'TR.CLOSEPRICE(SDate={s},Frq=D,EDate={e},Adjusted=0)' -> 'TR.CLOSEPRICE(Adjusted=0)'
+    'TR.CLOSEPRICE(SDate={s},Frq=D,EDate={e}).date'       -> 'TR.CLOSEPRICE.date'
+    'TR.F.EBIT(Period=FQ0,SDate={s},EDate={e},Frq=FQ)'    -> 'TR.F.EBIT(Period=FQ0)'
+    'TR.Volume(SDate={s},Frq=D,EDate={e})'                -> 'TR.Volume'
+
+    Parameters
+    ----------
+    template
+        The TR field template the provider requests
+
+    Returns
+    -------
+    The TR field, with only the parameters that change its meaning
+    """
+    template_match = re.match(
+        r'^(.+?)(\([^)]*\))(\.\w+)?$',
+        template,
+    )
+
+    if template_match is None:
+        return template
+
+    [base, parameters_text, suffix] = template_match.groups()
+    suffix_text = suffix or ''
+    kept_parameters = [
+        parameter.strip()
+        for parameter in parameters_text[1:-1].split(',')
+        if _is_kept_tr_parameter(parameter)
+    ]
+
+    if not kept_parameters:
+        return f'{base}{suffix_text}'
+
+    joined_parameters = ','.join(kept_parameters)
+
+    return f'{base}({joined_parameters}){suffix_text}'
+
+
+def _get_formatted_tag_sort_key(formatted_tag: str) -> tuple[bool, str]:
+    """
+    Return the key sorting the formatted TR tags of a field alphabetically, with the calculated marker last.
+
+    Parameters
+    ----------
+    formatted_tag
+        The formatted TR tag, or the calculated marker
+
+    Returns
+    -------
+    The sort key
+    """
+    return (
+        formatted_tag == CALCULATED_MARKER,
+        formatted_tag,
+    )
+
+
+def _is_kept_tr_parameter(parameter: str) -> bool:
+    """
+    Return whether a TR field parameter changes the field's meaning, rather than setting the request's date range.
+
+    Parameters
+    ----------
+    parameter
+        The parameter, as written in the TR field template
+
+    Returns
+    -------
+    Whether the docs show the parameter
+    """
+    stripped_parameter = parameter.strip()
+
+    if not stripped_parameter:
+        return False
+
+    [parameter_name, *_] = stripped_parameter.split('=')
+
+    return (
+        '=' not in stripped_parameter
+        or parameter_name.strip() not in DATE_RANGE_PARAMETERS
+    )
+
+
+def _setup_lseg_mocks() -> list[str]:
+    """
+    Stand in empty modules for the lseg-data package where it's not installed, so the provider module can be loaded.
+
+    Returns
+    -------
+    The names of the modules mocked
+    """
+    mocked_module_names = []
+    for module_name in LSEG_MOCKED_MODULE_NAMES:
+        if module_name in sys.modules:
+            continue
+
+        mock_module = types.ModuleType(module_name)
+        if module_name == 'lseg.data.errors':
+            mock_module.LDError = type(  # type: ignore[attr-defined]
+                'LDError',
+                (Exception,),
+                {},
+            )
+
+        sys.modules[module_name] = mock_module
+        mocked_module_names.append(module_name)
+
+    lseg_package = sys.modules['lseg']
+    if not hasattr(lseg_package, 'data'):
+        lseg_package.data = sys.modules['lseg.data']  # type: ignore[attr-defined]
+
+    lseg_data_package = sys.modules['lseg.data']
+    if not hasattr(lseg_data_package, 'errors'):
+        lseg_data_package.errors = sys.modules['lseg.data.errors']  # type: ignore[attr-defined]
+
+    return mocked_module_names
+
+
+def _teardown_lseg_mocks(mocked_module_names: list[str]) -> None:
+    """
+    Remove the modules mocked for loading the provider module.
+
+    Parameters
+    ----------
+    mocked_module_names
+        The names of the modules mocked
+    """
+    for module_name in mocked_module_names:
+        sys.modules.pop(
+            module_name,
+            None,
+        )

@@ -11,6 +11,8 @@ from kaxanuk.data_curator.data_blocks.base_data_block import (
     BaseDataBlock,
     ConsolidatedFieldsTable,
     ConsolidationMethodMap,
+    DatedValueField,
+    DatedValueFieldMap,
     FieldValueToEntityMap,
     PrefixEntityMap,
 )
@@ -35,16 +37,41 @@ class DividendsDataBlock(BaseDataBlock):
     clock_sync_field = DividendDataRow.ex_dividend_date
     # the dividend dates are instants, which never get upscaled:
     clock_upscale_method = None
-    dated_factor_date_fields = (
-        DividendDataRow.declaration_date,
-        DividendDataRow.ex_dividend_date,
-        DividendDataRow.record_date,
-        DividendDataRow.payment_date,
-    )
-    dated_factor_value_fields = (
-        DividendDataRow.dividend,
-        DividendDataRow.dividend_split_adjusted,
-    )
+    # each dated value column shows a value on the dates of one of the date fields:
+    dated_value_fields: typing.ClassVar[DatedValueFieldMap] = {
+        'declaration_date_dividend': DatedValueField(
+            date_field=DividendDataRow.declaration_date,
+            value_field=DividendDataRow.dividend,
+        ),
+        'declaration_date_dividend_split_adjusted': DatedValueField(
+            date_field=DividendDataRow.declaration_date,
+            value_field=DividendDataRow.dividend_split_adjusted,
+        ),
+        'ex_dividend_date_dividend': DatedValueField(
+            date_field=DividendDataRow.ex_dividend_date,
+            value_field=DividendDataRow.dividend,
+        ),
+        'ex_dividend_date_dividend_split_adjusted': DatedValueField(
+            date_field=DividendDataRow.ex_dividend_date,
+            value_field=DividendDataRow.dividend_split_adjusted,
+        ),
+        'record_date_dividend': DatedValueField(
+            date_field=DividendDataRow.record_date,
+            value_field=DividendDataRow.dividend,
+        ),
+        'record_date_dividend_split_adjusted': DatedValueField(
+            date_field=DividendDataRow.record_date,
+            value_field=DividendDataRow.dividend_split_adjusted,
+        ),
+        'payment_date_dividend': DatedValueField(
+            date_field=DividendDataRow.payment_date,
+            value_field=DividendDataRow.dividend,
+        ),
+        'payment_date_dividend_split_adjusted': DatedValueField(
+            date_field=DividendDataRow.payment_date,
+            value_field=DividendDataRow.dividend_split_adjusted,
+        ),
+    }
     # every field is listed, so any new field needs its own method:
     downscale_consolidation_methods: typing.ClassVar[ConsolidationMethodMap] = {
         DividendDataRow.declaration_date: ConsolidationMethods.last,

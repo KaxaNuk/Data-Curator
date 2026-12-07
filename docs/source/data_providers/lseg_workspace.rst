@@ -31,7 +31,7 @@ Historical end-of-day time series for a wide range of global instruments, includ
 
 Price fields available per instrument: Open, High, Low, Close, Volume, and VWAP.
 Prices are provided in two variants: unadjusted and split-adjusted.
-See the :ref:`market-data-table` below for the exact TR tags corresponding to each variant.
+See the :ref:`lseg_m_columns` columns below for the exact TR tags corresponding to each variant.
 
 Corporate Actions
 ~~~~~~~~~~~~~~~~~
@@ -49,7 +49,7 @@ Standardized quarterly financial statements for public companies:
 - Cash Flow Statements
 
 All fundamental TR fields use ``Period=FQ0``.
-See the :ref:`fundamentals-table` below for the exact TR tags.
+See the :ref:`lseg_f_columns` columns below for the exact TR tags.
 
 
 .. _lseg_setup:
@@ -87,41 +87,7 @@ In your project's ``Config/.env`` file, add:
 When running Data Curator with the LSEG provider, ensure the LSEG Workspace desktop
 application is open and you are signed in before executing any data requests.
 
-
-.. _market-data-table:
-
-
-Market Data
------------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - LSEG Field
-   * - m_close
-     - ``TR.CLOSEPRICE(Adjusted=0)``
-   * - m_close_split_adjusted
-     - ``TR.CLOSEPRICE(Adjusted=1)``
-   * - m_date
-     - ``TR.CLOSEPRICE.date``
-   * - m_high
-     - ``TR.HIGHPRICE(Adjusted=0)``
-   * - m_high_split_adjusted
-     - ``TR.HIGHPRICE(Adjusted=1)``
-   * - m_low
-     - ``TR.LOWPRICE(Adjusted=0)``
-   * - m_low_split_adjusted
-     - ``TR.LOWPRICE(Adjusted=1)``
-   * - m_open
-     - ``TR.OPENPRICE(Adjusted=0)``
-   * - m_open_split_adjusted
-     - ``TR.OPENPRICE(Adjusted=1)``
-   * - m_volume
-     - ``TR.Volume``
-   * - m_vwap
-     - ``TR.TSVWAP``
-
+.. _lseg_d_columns:
 
 Dividends
 ---------
@@ -129,40 +95,35 @@ Dividends
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - LSEG Field
-   * - d_declaration_date
-     - ``TR.DivAnnouncementDate``
-   * - d_dividend
+     - Dated By
+   * - d_declaration_date_dividend
      - ``TR.DivUnadjustedGross``
-   * - d_dividend_split_adjusted
+     - ``TR.DivAnnouncementDate``
+   * - d_declaration_date_dividend_split_adjusted
      - ``TR.DivAdjustedGross``
-   * - d_ex_dividend_date
+     - ``TR.DivAnnouncementDate``
+   * - d_ex_dividend_date_dividend
+     - ``TR.DivUnadjustedGross``
      - ``TR.DivExDate``
-   * - d_payment_date
-     - ``TR.DivPayDate``
-   * - d_record_date
+   * - d_ex_dividend_date_dividend_split_adjusted
+     - ``TR.DivAdjustedGross``
+     - ``TR.DivExDate``
+   * - d_record_date_dividend
+     - ``TR.DivUnadjustedGross``
      - ``TR.DivRecordDate``
+   * - d_record_date_dividend_split_adjusted
+     - ``TR.DivAdjustedGross``
+     - ``TR.DivRecordDate``
+   * - d_payment_date_dividend
+     - ``TR.DivUnadjustedGross``
+     - ``TR.DivPayDate``
+   * - d_payment_date_dividend_split_adjusted
+     - ``TR.DivAdjustedGross``
+     - ``TR.DivPayDate``
 
-
-Splits
-------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - LSEG Field
-   * - s_denominator
-     - ``TR.CATermsOldShares(CAEventType=SSP)``
-   * - s_numerator
-     - ``TR.CATermsNewShares(CAEventType=SSP)``
-   * - s_split_date
-     - ``TR.CAExDate(CAEventType=SSP)``
-
-
-.. _fundamentals-table:
-
+.. _lseg_f_columns:
 
 Fundamentals
 ------------
@@ -170,91 +131,28 @@ Fundamentals
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - LSEG Field
    * - f_filing_date
      - ``TR.F.OriginalAnnouncementDate(Period=FQ0)``
+   * - f_fiscal_period
+     - *(calculated internally)*
+   * - f_fiscal_year
+     - *(calculated internally)*
    * - f_period_end_date
      - ``TR.F.PeriodEndDate(Period=FQ0)``
+   * - f_reported_currency
+     - *(calculated internally)*
 
-
-Income
-------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Data Curator Tag
-     - LSEG Field
-   * - fis_basic_earnings_per_share
-     - ``TR.F.EPSBasicInclExordItemsComTot(Period=FQ0)``
-   * - fis_basic_net_income_available_to_common_stockholders
-     - ``TR.F.IncAvailToComShr(Period=FQ0)``
-   * - fis_continuing_operations_income_after_tax
-     - ``TR.F.NormNetIncContOps(Period=FQ0)``
-   * - fis_cost_of_revenue
-     - ``TR.F.CostOfOpRev(Period=FQ0)``
-   * - fis_costs_and_expenses
-     - ``TR.F.OpExpnTot(Period=FQ0)``
-   * - fis_depreciation_and_amortization
-     - ``TR.F.DeprAmort(Period=FQ0)``
-   * - fis_diluted_earnings_per_share
-     - ``TR.F.EPSDilInclExordItemsComTot(Period=FQ0)``
-   * - fis_discontinued_operations_income_after_tax
-     - ``TR.F.DiscOpsNetOfTaxTot(Period=FQ0)``
-   * - fis_earnings_before_interest_and_tax
-     - ``TR.F.EBIT(Period=FQ0)``
-   * - fis_earnings_before_interest_tax_depreciation_and_amortization
-     - ``TR.F.EBITDA(Period=FQ0)``
-   * - fis_general_and_administrative_expense
-     - ``TR.F.SGA(Period=FQ0)``
-   * - fis_gross_profit
-     - ``TR.F.GrossTotRevBizActiv(Period=FQ0)``
-   * - fis_income_before_tax
-     - ``TR.F.IncBefTax(Period=FQ0)``
-   * - fis_income_tax_expense
-     - ``TR.F.ExciseTaxExpn(Period=FQ0)``
-   * - fis_interest_expense
-     - ``TR.F.IntrExpn(Period=FQ0)``
-   * - fis_interest_income
-     - ``TR.F.IntrDivIncFinTot(Period=FQ0)``
-   * - fis_net_income
-     - ``TR.F.NetIncAfterTax(Period=FQ0)``
-   * - fis_net_income_deductions
-     - ``TR.F.EarnAdjToNetIncOthExpnInc(Period=FQ0)``
-   * - fis_net_interest_income
-     - ``TR.F.IntrDivIncExpnNetFin(Period=FQ0)``
-   * - fis_net_total_other_income
-     - ``TR.F.OthNonOpIncExpnTot(Period=FQ0)``
-   * - fis_operating_expenses
-     - ``TR.F.OpExpn(Period=FQ0)``
-   * - fis_operating_income
-     - ``TR.F.OpProfBefNonRecurIncExpn(Period=FQ0)``
-   * - fis_other_expenses
-     - ``TR.F.OthOpExpn(Period=FQ0)``
-   * - fis_other_net_income_adjustments
-     - ``TR.F.AdjToNetIncOth(Period=FQ0)``
-   * - fis_research_and_development_expense
-     - ``TR.F.RnD(Period=FQ0)``
-   * - fis_revenues
-     - ``TR.F.TotRevenue(Period=FQ0)``
-   * - fis_selling_and_marketing_expense
-     - ``TR.F.AdExpn(Period=FQ0)``
-   * - fis_selling_general_and_administrative_expense
-     - ``TR.F.SGATot(Period=FQ0)``
-   * - fis_weighted_average_basic_shares_outstanding
-     - ``TR.F.ShrUsedToCalcBasicEPSTot(Period=FQ0)``
-   * - fis_weighted_average_diluted_shares_outstanding
-     - ``TR.F.ShrUsedToCalcDilEPSTot(Period=FQ0)``
-
+.. _lseg_fbs_columns:
 
 Balance Sheet
--------------
+~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - LSEG Field
    * - fbs_accumulated_other_comprehensive_income_after_tax
      - ``TR.F.ComprIncAccumTot(Period=FQ0)``
@@ -363,14 +261,15 @@ Balance Sheet
    * - fbs_treasury_stock_value
      - ``TR.F.ComShrTrezTot(Period=FQ0)``
 
+.. _lseg_fcf_columns:
 
 Cash Flow
----------
+~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
 
-   * - Data Curator Tag
+   * - Data Curator Column
      - LSEG Field
    * - fcf_accounts_payable_change
      - ``TR.F.AcctPbleCF(Period=FQ0)``
@@ -406,12 +305,12 @@ Cash Flow
      - ``TR.F.InvstSecPurchCF(Period=FQ0)``
    * - fcf_net_business_acquisition_payments
      - ``TR.F.AcqOfBizCF(Period=FQ0)``
-   * - fcf_net_cash_from_financing_activities
-     - ``TR.F.NetCashFlowFin(Period=FQ0)``
-   * - fcf_net_cash_from_investing_activities
-     - ``TR.F.NetCashFlowInvst(Period=FQ0)``
    * - fcf_net_cash_from_operating_activities
      - ``TR.F.NetCashFlowOp(Period=FQ0)``
+   * - fcf_net_cash_from_investing_activities
+     - ``TR.F.NetCashFlowInvst(Period=FQ0)``
+   * - fcf_net_cash_from_financing_activities
+     - ``TR.F.NetCashFlowFin(Period=FQ0)``
    * - fcf_net_common_stock_issuance_proceeds
      - ``TR.F.StockComNetCF(Period=FQ0)``
    * - fcf_net_debt_issuance_proceeds
@@ -449,3 +348,145 @@ Cash Flow
    * - fcf_working_capital_change
      - ``TR.F.WkgCapCF(Period=FQ0)``
 
+.. _lseg_fis_columns:
+
+Income Statement
+~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - LSEG Field
+   * - fis_basic_earnings_per_share
+     - ``TR.F.EPSBasicInclExordItemsComTot(Period=FQ0)``
+   * - fis_basic_net_income_available_to_common_stockholders
+     - ``TR.F.IncAvailToComShr(Period=FQ0)``
+   * - fis_continuing_operations_income_after_tax
+     - ``TR.F.NormNetIncContOps(Period=FQ0)``
+   * - fis_costs_and_expenses
+     - ``TR.F.OpExpnTot(Period=FQ0)``
+   * - fis_cost_of_revenue
+     - ``TR.F.CostOfOpRev(Period=FQ0)``
+   * - fis_depreciation_and_amortization
+     - ``TR.F.DeprAmort(Period=FQ0)``
+   * - fis_diluted_earnings_per_share
+     - ``TR.F.EPSDilInclExordItemsComTot(Period=FQ0)``
+   * - fis_discontinued_operations_income_after_tax
+     - ``TR.F.DiscOpsNetOfTaxTot(Period=FQ0)``
+   * - fis_earnings_before_interest_and_tax
+     - ``TR.F.EBIT(Period=FQ0)``
+   * - fis_earnings_before_interest_tax_depreciation_and_amortization
+     - ``TR.F.EBITDA(Period=FQ0)``
+   * - fis_general_and_administrative_expense
+     - ``TR.F.SGA(Period=FQ0)``
+   * - fis_gross_profit
+     - ``TR.F.GrossTotRevBizActiv(Period=FQ0)``
+   * - fis_income_before_tax
+     - ``TR.F.IncBefTax(Period=FQ0)``
+   * - fis_income_tax_expense
+     - ``TR.F.ExciseTaxExpn(Period=FQ0)``
+   * - fis_interest_expense
+     - ``TR.F.IntrExpn(Period=FQ0)``
+   * - fis_interest_income
+     - ``TR.F.IntrDivIncFinTot(Period=FQ0)``
+   * - fis_net_income
+     - ``TR.F.NetIncAfterTax(Period=FQ0)``
+   * - fis_net_income_deductions
+     - ``TR.F.EarnAdjToNetIncOthExpnInc(Period=FQ0)``
+   * - fis_net_interest_income
+     - ``TR.F.IntrDivIncExpnNetFin(Period=FQ0)``
+   * - fis_net_total_other_income
+     - ``TR.F.OthNonOpIncExpnTot(Period=FQ0)``
+   * - fis_operating_expenses
+     - ``TR.F.OpExpn(Period=FQ0)``
+   * - fis_operating_income
+     - ``TR.F.OpProfBefNonRecurIncExpn(Period=FQ0)``
+   * - fis_other_expenses
+     - ``TR.F.OthOpExpn(Period=FQ0)``
+   * - fis_other_net_income_adjustments
+     - ``TR.F.AdjToNetIncOth(Period=FQ0)``
+   * - fis_research_and_development_expense
+     - ``TR.F.RnD(Period=FQ0)``
+   * - fis_revenues
+     - ``TR.F.TotRevenue(Period=FQ0)``
+   * - fis_selling_and_marketing_expense
+     - ``TR.F.AdExpn(Period=FQ0)``
+   * - fis_selling_general_and_administrative_expense
+     - ``TR.F.SGATot(Period=FQ0)``
+   * - fis_weighted_average_basic_shares_outstanding
+     - ``TR.F.ShrUsedToCalcBasicEPSTot(Period=FQ0)``
+   * - fis_weighted_average_diluted_shares_outstanding
+     - ``TR.F.ShrUsedToCalcDilEPSTot(Period=FQ0)``
+
+.. _lseg_m_columns:
+
+Market Daily
+------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - LSEG Field
+   * - m_date
+     - ``TR.CLOSEPRICE.date``
+   * - m_open
+     - ``TR.OPENPRICE(Adjusted=0)``
+   * - m_high
+     - ``TR.HIGHPRICE(Adjusted=0)``
+   * - m_low
+     - ``TR.LOWPRICE(Adjusted=0)``
+   * - m_close
+     - ``TR.CLOSEPRICE(Adjusted=0)``
+   * - m_volume
+     - ``TR.Volume``
+   * - m_vwap
+     - ``TR.TSVWAP``
+   * - m_open_split_adjusted
+     - ``TR.OPENPRICE(Adjusted=1)``
+   * - m_high_split_adjusted
+     - ``TR.HIGHPRICE(Adjusted=1)``
+   * - m_low_split_adjusted
+     - ``TR.LOWPRICE(Adjusted=1)``
+   * - m_close_split_adjusted
+     - ``TR.CLOSEPRICE(Adjusted=1)``
+   * - m_open_dividend_and_split_adjusted
+     - *(calculated internally)*
+   * - m_high_dividend_and_split_adjusted
+     - *(calculated internally)*
+   * - m_low_dividend_and_split_adjusted
+     - *(calculated internally)*
+   * - m_close_dividend_and_split_adjusted
+     - *(calculated internally)*
+
+.. _lseg_s_columns:
+
+Splits
+------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Curator Column
+     - LSEG Field
+     - Dated By
+   * - s_split_date_numerator
+     - ``TR.CATermsNewShares(CAEventType=SSP)``
+     - ``TR.CAExDate(CAEventType=SSP)``
+   * - s_split_date_denominator
+     - ``TR.CATermsOldShares(CAEventType=SSP)``
+     - ``TR.CAExDate(CAEventType=SSP)``
+
+
+Data Processing
+---------------
+
+The tables only list the columns the provider supplies, so the columns of their data blocks missing from them are
+always empty.
+
+The columns of a table with a *Dated By* field show each of their values on the date that field holds, so the values
+missing their date never show.
+
+Fields marked as *(calculated internally)* are filled by the Data Curator itself, instead of being read from a TR
+field of their own.

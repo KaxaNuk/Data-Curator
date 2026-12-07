@@ -86,29 +86,18 @@ class ClockedDataBlockRows:
 @dataclasses.dataclass(frozen=True, slots=True)
 class ColumnExtractor:
     """
-    Precomputed instructions for extracting a data block's columns under a single prefix.
+    Precomputed instructions for extracting one of the data blocks' columns from its data block's rows.
     """
-    # the method for consolidating each column's values when its rows get downscaled, keyed by column name:
-    consolidation_methods: dict[str, ConsolidationMethod]
-    # the data block whose rows hold the columns:
+    # the method for consolidating the column's values when its rows get downscaled:
+    consolidation_method: ConsolidationMethod
+    # the data block whose rows hold the column:
     data_block: type[BaseDataBlock]
-    # the fields of each dated factor column, keyed by column name, or empty for the other prefixes:
-    dated_factor_columns: dict[str, 'DatedFactorColumn']
-    # the field of the block's main row entity that holds the subentity, or None for direct/dated-factor columns:
-    subentity_field_name: str | None
-    # the column names available under this prefix, used to validate requested columns:
-    valid_column_names: frozenset[str]
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class DatedFactorColumn:
-    """
-    The fields of a dated factor column, which holds each row's value on the dates of one of the row's date fields.
-    """
-    # the date field whose clock syncs the column's values:
-    date_field: EntityField
-    # the field holding the column's values:
-    value_field: EntityField
+    # the name of the date field whose clock syncs the column's values to the master clock:
+    date_field_name: str
+    # the name of the row entity field holding the column's values, or holding the subentity that holds them:
+    field_name: str
+    # the name of the subentity field holding the column's values, or None for the row entity's own fields:
+    subfield_name: str | None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -127,8 +116,11 @@ class ResolvedDataBlocks:
 
 # Type for the calculated columns, keyed by column identifier
 type CalculatedColumnsByName = dict[ColumnIdentifier, CalculatedColumn]
-# Type for the column extractors of every data block prefix, keyed by prefix
-type ColumnExtractorsByPrefix = dict[str, ColumnExtractor]
+# Type for the column extractors of every data block column, keyed by the column's prefix and then by its identifier
+type ColumnExtractorsByPrefix = dict[
+    str,
+    dict[ColumnIdentifier, ColumnExtractor]
+]
 
 
 class ColumnBuilder:
@@ -463,9 +455,10 @@ class ColumnBuilder:
         """
         Build the clocks syncing a data block's rows to the master clock, keyed by the name of the field each tracks.
 
-        Every data block gets a clock for its clock sync field, built from its row keys, as a row without data still
-        has its key, while the master clock data block's is the master clock itself. Each dated factor date field also
-        gets its own clock, built from the field's values, as each row's dates differ between those fields.
+        Every date field dating any of the data block's columns gets a clock, shared by all those columns. The clock
+        sync field's gets built from the row keys, as a row without data still has its key, while the master clock
+        data block's is the master clock itself, and any other date field's from the field's values, as each row's
+        dates differ between those fields.
 
         Parameters
         ----------
@@ -489,33 +482,31 @@ class ColumnBuilder:
         ColumnBuilderClockError
             If the data block's rows can't be synced to the master clock
         """
+        date_fields = {
+            column_fields.date_field.__name__: column_fields.date_field
+            for column_fields in data_block.get_column_fields().values()
+        }
         clock_sync_field_name = data_block.clock_sync_field.__name__
-        if data_block is master_clock_data_block:
-            clocks = {
-                clock_sync_field_name: master_clock_column,
-            }
-        else:
-            clocks = {
-                clock_sync_field_name: cls._build_reference_clock_column(
+        clocks: DataBlockClocks = {}
+        for (date_field_name, date_field) in date_fields.items():
+            if date_field_name != clock_sync_field_name:
+                clocks[date_field_name] = cls._build_reference_clock_column(
+                    clock_field=date_field,
+                    clock_spec=clock_spec,
+                    data_block=data_block,
+                    master_clock_column=master_clock_column,
+                    timestamps=cls._calculate_field_timestamps(data_block, date_field, rows),
+                )
+            elif data_block is master_clock_data_block:
+                clocks[date_field_name] = master_clock_column
+            else:
+                clocks[date_field_name] = cls._build_reference_clock_column(
                     clock_field=data_block.clock_sync_field,
                     clock_spec=clock_spec,
                     data_block=data_block,
                     master_clock_column=master_clock_column,
                     timestamps=cls._calculate_key_timestamps(data_block, rows),
-                ),
-            }
-
-        for date_field in data_block.dated_factor_date_fields:
-            if date_field.__name__ in clocks:
-                continue
-
-            clocks[date_field.__name__] = cls._build_reference_clock_column(
-                clock_field=date_field,
-                clock_spec=clock_spec,
-                data_block=data_block,
-                master_clock_column=master_clock_column,
-                timestamps=cls._calculate_field_timestamps(data_block, date_field, rows),
-            )
+                )
 
         return clocks
 
@@ -719,70 +710,48 @@ class ColumnBuilder:
         data_blocks: list[type[BaseDataBlock]],
     ) -> ColumnExtractorsByPrefix:
         """
-        Precompute, for every data block prefix, how to extract and validate its columns.
+        Precompute how to extract each of the data blocks' columns, from the fields each data block gives them.
 
-        Resolving each prefix's extraction strategy once here keeps the per-column processing free of any data
-        block traversal or entity introspection.
+        Resolving each column's extraction once here keeps the per-column processing free of any data block traversal
+        or entity introspection.
 
         Parameters
         ----------
         data_blocks
-            The data blocks whose prefixes will be mapped to their column extractors
+            The data blocks whose columns will be mapped to their column extractors
 
         Returns
         -------
-        A column extractor for each prefix declared across the data blocks
+        A column extractor for each column of the data blocks, keyed by the column's prefix and then by its identifier,
+        with every prefix declared across the data blocks
         """
-        column_extractors = {}
+        column_extractors: ColumnExtractorsByPrefix = {}
         for data_block in data_blocks:
+            for prefix in data_block.prefix_entity_map:
+                column_extractors[prefix] = {}
+
             # The data block's entities holding the fields can be extensions of the entities declaring them
-            dated_factor_entity = (
-                data_block.get_field_entity(
-                    data_block.dated_factor_date_fields[0]
-                )
-                if len(data_block.dated_factor_date_fields) > 0
-                else None
-            )
-            main_row_entity = data_block.get_field_entity(
-                data_block.clock_sync_field
-            )
-            for (prefix, entity) in data_block.prefix_entity_map.items():
-                if entity is dated_factor_entity:
-                    dated_factor_columns = cls._get_dated_factor_columns(
-                        data_block.dated_factor_date_fields,
-                        data_block.dated_factor_value_fields,
-                    )
-                    column_extractors[prefix] = ColumnExtractor(
-                        consolidation_methods={
-                            column_name: data_block.get_downscale_consolidation_method(
-                                dated_factor_column.value_field
-                            )
-                            for (column_name, dated_factor_column) in dated_factor_columns.items()
-                        },
-                        data_block=data_block,
-                        dated_factor_columns=dated_factor_columns,
-                        subentity_field_name=None,
-                        valid_column_names=frozenset(dated_factor_columns),
-                    )
+            row_entity = data_block.get_field_entity(data_block.clock_sync_field)
+            for (column, column_fields) in data_block.get_column_fields().items():
+                # The prefixes have no underscores, so each column's prefix is everything before its first one
+                [prefix, _] = column.split('_', 1)
+                value_field_name = column_fields.value_field.__name__
+                value_entity = data_block.get_field_entity(column_fields.value_field)
+                if value_entity is row_entity:
+                    field_name = value_field_name
+                    subfield_name: str | None = None
+                else:
+                    field_name = cls._get_subentity_field_name(row_entity, value_entity)
+                    subfield_name = value_field_name
 
-                    continue
-
-                field_names = cls._get_entity_field_names(entity)
-                column_extractors[prefix] = ColumnExtractor(
-                    consolidation_methods={
-                        field_name: data_block.get_downscale_consolidation_method(
-                            getattr(entity, field_name)
-                        )
-                        for field_name in field_names
-                    },
-                    data_block=data_block,
-                    dated_factor_columns={},
-                    subentity_field_name=(
-                        None
-                        if entity is main_row_entity
-                        else cls._get_subentity_field_name(main_row_entity, entity)
+                column_extractors[prefix][column] = ColumnExtractor(
+                    consolidation_method=data_block.get_downscale_consolidation_method(
+                        column_fields.value_field
                     ),
-                    valid_column_names=field_names,
+                    data_block=data_block,
+                    date_field_name=column_fields.date_field.__name__,
+                    field_name=field_name,
+                    subfield_name=subfield_name,
                 )
 
         return column_extractors
@@ -1129,34 +1098,6 @@ class ColumnBuilder:
         return pyarrow.date32()
 
     @staticmethod
-    def _get_dated_factor_columns(
-        date_fields: tuple[EntityField, ...],
-        value_fields: tuple[EntityField, ...],
-    ) -> dict[str, DatedFactorColumn]:
-        """
-        Return the dated factor columns produced by all the date and value field combinations, keyed by column name.
-
-        Parameters
-        ----------
-        date_fields
-            The entity date fields denoting the dates of the events
-        value_fields
-            The entity value fields denoting the values ascribed to each date
-
-        Returns
-        -------
-        The fields of each column generated from the date/value field combinations, keyed by the column's name
-        """
-        return {
-            f'{date_field.__name__}_{value_field.__name__}': DatedFactorColumn(
-                date_field=date_field,
-                value_field=value_field,
-            )
-            for date_field in date_fields
-            for value_field in value_fields
-        }
-
-    @staticmethod
     def _get_entity_clock_spec(
         entity: BaseDataEntity,
         clock_spec_field: EntityField,
@@ -1176,27 +1117,6 @@ class ColumnBuilder:
         The time scale of the entity's rows, as assigned by its data provider
         """
         return getattr(entity, clock_spec_field.__name__)
-
-    @staticmethod
-    def _get_entity_field_names(entity_class: type) -> frozenset[str]:
-        """
-        Return the names of all the dataclass fields of an entity class.
-
-        Useful for validating whether a column name corresponds to an entity field.
-
-        Parameters
-        ----------
-        entity_class
-            The dataclass whose field names we want to collect
-
-        Returns
-        -------
-        The names of all the dataclass fields of the class
-        """
-        return frozenset(
-            field.name
-            for field in dataclasses.fields(entity_class)
-        )
 
     @staticmethod
     def _get_entity_rows(
@@ -1429,9 +1349,9 @@ class ColumnBuilder:
         Calculate a single column, assuming all the columns it depends on are already in completed_columns.
 
         Calculated columns run their precomputed calculation function, whose output gets wrapped onto the run's
-        clocks. Every other column is built from its prefix's precomputed column extractor: the requested column is
-        validated against the extractor's valid column names, then generated from its data block's own rows, directly
-        or through the extractor's subentity field, and synced to the master clock by the clock tracking its rows.
+        clocks. Every other column needs to be one of its prefix's columns, and gets generated from its data block's
+        own rows with its precomputed column extractor: the values of its value field, read directly or through the
+        subentity holding it, synced to the master clock by the clock of its date field.
 
         Parameters
         ----------
@@ -1444,7 +1364,8 @@ class ColumnBuilder:
         clocked_rows_by_block
             The rows of each data block that got an entity, with the clocks syncing them to the master clock
         column_extractors
-            The precomputed column extractors, keyed by each data block prefix
+            The precomputed column extractors of the data blocks' columns, keyed by their prefix and then their
+            identifier
         master_clock_column
             The master clock column of the run
 
@@ -1489,12 +1410,17 @@ class ColumnBuilder:
 
             raise ColumnBuilderUnavailableEntityFieldError(msg)
 
-        column_extractor = column_extractors[column_type]
+        prefix_column_extractors = column_extractors[column_type]
 
-        if column_name not in column_extractor.valid_column_names:
-            msg = f"Column not available under prefix '{column_type}': {column}"
+        if column not in prefix_column_extractors:
+            msg = " ".join([
+                f"Column not available under prefix '{column_type}': {column}. The available columns are:",
+                ", ".join(prefix_column_extractors),
+            ])
 
             raise ColumnBuilderUnavailableEntityFieldError(msg)
+
+        column_extractor = prefix_column_extractors[column]
 
         if column_extractor.data_block not in clocked_rows_by_block:
             # The data block got no entity, so its columns have no data at all
@@ -1504,34 +1430,13 @@ class ColumnBuilder:
             )
 
         clocked_rows = clocked_rows_by_block[column_extractor.data_block]
-        consolidation_method = column_extractor.consolidation_methods[column_name]
-
-        if column_name in column_extractor.dated_factor_columns:
-            dated_factor_column = column_extractor.dated_factor_columns[column_name]
-
-            return cls._generate_column(
-                clocked_rows.rows,
-                dated_factor_column.value_field.__name__,
-                clock_column=clocked_rows.clocks[dated_factor_column.date_field.__name__],
-                consolidation_method=consolidation_method,
-            )
-
-        clock_column = clocked_rows.clocks[column_extractor.data_block.clock_sync_field.__name__]
-
-        if column_extractor.subentity_field_name is not None:
-            return cls._generate_column(
-                clocked_rows.rows,
-                column_extractor.subentity_field_name,
-                column_name,
-                clock_column=clock_column,
-                consolidation_method=consolidation_method,
-            )
 
         return cls._generate_column(
             clocked_rows.rows,
-            column_name,
-            clock_column=clock_column,
-            consolidation_method=consolidation_method,
+            column_extractor.field_name,
+            column_extractor.subfield_name,
+            clock_column=clocked_rows.clocks[column_extractor.date_field_name],
+            consolidation_method=column_extractor.consolidation_method,
         )
 
     @classmethod
