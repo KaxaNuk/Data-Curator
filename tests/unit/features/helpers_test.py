@@ -1367,39 +1367,6 @@ class TestPrivateCalculateWindowRowCount:
         assert result == 24
 
 
-class TestPrivateCountBoundariesBefore:
-    def test_boundaries_before_each_timestamp(self):
-        result = helpers._count_boundaries_before(
-            boundaries=pyarrow.array([
-                datetime.date(2024, 1, 1),
-                datetime.date(2024, 1, 2),
-                datetime.date(2024, 1, 4),
-            ]),
-            timestamps=pyarrow.array([
-                datetime.date(2024, 1, 2),
-                datetime.date(2024, 1, 3),
-                datetime.date(2023, 12, 31),
-                None,
-                datetime.date(2024, 1, 5),
-            ]),
-        )
-        expected = pyarrow.array(
-            [1, 2, 0, None, 3],
-            type=pyarrow.int64(),
-        )
-
-        assert result.equals(expected)
-
-
-class TestPrivateFindRunsWithoutNulls:
-    def test_runs_between_nulls(self):
-        result = helpers._find_runs_without_nulls(
-            pyarrow.array([1.0, None, 2.0, float('nan'), None, 3.0, 4.0])
-        )
-
-        assert result == [range(1), range(2, 3), range(5, 7)]
-
-
 class TestPrivateShiftTimestamps:
     def test_calendar_months(self):
         result = helpers._shift_timestamps(

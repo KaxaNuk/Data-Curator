@@ -16,6 +16,7 @@ import pyarrow.compute
 
 from kaxanuk.data_curator.entities import ClockSpec
 from kaxanuk.data_curator.exceptions import CalculationHelperError
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.data_column import (
     CALENDAR_PERIOD_MONTHS,
     FIXED_PERIOD_SECONDS,
@@ -340,7 +341,7 @@ def exponential_smoothing(
         index=value_series.index,
         dtype='float64',
     )
-    for value_run in _find_runs_without_nulls(values):
+    for value_run in arrow_compute.find_runs_without_nulls(values):
         if len(value_run) < days:
             continue
 
@@ -671,7 +672,7 @@ def log_returns(column: DataColumn) -> DataColumn:
     ]).slice(0, len(values))
     returns = pyarrow.compute.divide(
         values,
-        _replace_array_zeros_with_null(previous_values),
+        arrow_compute.replace_zeros_with_null(previous_values),
     )
 
     return DataColumn.load(
@@ -758,7 +759,7 @@ def relative_strength_index(
     # Without any losses the RSI is null, as dividing by them would give 100 instead
     relative_strengths = pyarrow.compute.divide(
         average_gains,
-        _replace_array_zeros_with_null(average_losses),
+        arrow_compute.replace_zeros_with_null(average_losses),
     )
     relative_strength_indexes = pyarrow.compute.subtract(
         100.0,
@@ -1023,133 +1024,6 @@ def _calculate_window_row_count(
     return window_length // row_length
 
 
-def _count_boundaries_before(
-    *,
-    boundaries: pyarrow.Array,
-    timestamps: pyarrow.Array,
-) -> pyarrow.Int64Array:
-    """
-    Count the boundaries before each timestamp, which is also the position of the first boundary at or after it.
-
-    Parameters
-    ----------
-    boundaries
-        The timestamps to count, sorted from earliest to latest, like a master clock's timestamps
-    timestamps
-        The timestamps to count the boundaries before, with the same type as the boundaries, in any order
-
-    Returns
-    -------
-    The number of boundaries before each timestamp, or null for the null timestamps
-    """
-    timestamp_count = len(timestamps)
-
-    # Placing the timestamps before the boundaries keeps them first among equal values through the stable sort, so a
-    # boundary equal to a timestamp doesn't count as before it, while the null timestamps get sorted at the end
-    combined_values = pyarrow.concat_arrays([
-        timestamps,
-        boundaries,
-    ])
-    combined_boundary_counts = pyarrow.array(
-        [
-            *([0] * timestamp_count),
-            *([1] * len(boundaries)),
-        ],
-        type=pyarrow.int64(),
-    )
-    sorted_positions = pyarrow.compute.sort_indices(combined_values)
-    sorted_boundary_counts = pyarrow.compute.cumulative_sum(
-        pyarrow.compute.take(
-            combined_boundary_counts,
-            sorted_positions,
-        )
-    )
-
-    # Sorting the sorted positions inverts the sort, getting back the timestamps in their own order
-    unsorted_positions = pyarrow.compute.sort_indices(sorted_positions)
-    timestamp_boundary_counts = pyarrow.compute.take(
-        sorted_boundary_counts,
-        unsorted_positions.slice(0, timestamp_count),
-    )
-
-    return pyarrow.compute.if_else(
-        pyarrow.compute.is_null(timestamps),
-        pyarrow.scalar(
-            None,
-            type=pyarrow.int64(),
-        ),
-        timestamp_boundary_counts,
-    )
-
-
-def _find_runs_without_nulls(values: pyarrow.Array) -> list[range]:
-    """
-    Return the positions of each run of consecutive rows without nulls or NaNs.
-
-    Parameters
-    ----------
-    values
-        The values whose runs to find
-
-    Returns
-    -------
-    The range of positions of each run, from first to last
-    """
-    null_positions = pyarrow.compute.indices_nonzero(
-        pyarrow.compute.is_null(
-            values,
-            nan_is_null=True,
-        )
-    ).to_pylist()
-    run_starts = [
-        0,
-        *(
-            null_position + 1
-            for null_position in null_positions
-        ),
-    ]
-    run_stops = [
-        *null_positions,
-        len(values),
-    ]
-
-    return [
-        range(run_start, run_stop)
-        for (run_start, run_stop) in zip(
-            run_starts,
-            run_stops,
-            strict=True
-        )
-        if run_stop > run_start
-    ]
-
-
-def _replace_array_zeros_with_null(values: pyarrow.Array) -> pyarrow.Array:
-    """
-    Replace an array's zero values with nulls, like for the divisors of a PyArrow division, which gives inf or NaN.
-
-    Parameters
-    ----------
-    values
-        The values to replace in
-
-    Returns
-    -------
-    The values, with null instead of each zero
-    """
-    return pyarrow.compute.if_else(
-        pyarrow.compute.equal(
-            values,
-            0,
-        ),
-        pyarrow.scalar(
-            None,
-            type=values.type,
-        ),
-        values,
-    )
-
-
 def _shift_timestamps(
     timestamps: pyarrow.Array,
     window: ClockSpec,
@@ -1233,16 +1107,14 @@ def _sum_row_windows(
 
     # Each window gets one copy of each of its rows, with the row before it in each copy's window ending one row later
     window_rows = pyarrow.concat_arrays([
-        pyarrow.array(
-            range(row_offset, total_row_count),
-            type=pyarrow.int64(),
+        arrow_compute.build_range_array(
+            range(row_offset, total_row_count)
         )
         for row_offset in range(row_count)
     ])
     window_value_rows = pyarrow.concat_arrays([
-        pyarrow.array(
-            range(total_row_count - row_offset),
-            type=pyarrow.int64(),
+        arrow_compute.build_range_array(
+            range(total_row_count - row_offset)
         )
         for row_offset in range(row_count)
     ])
@@ -1274,9 +1146,8 @@ def _sum_row_windows(
         )
     )
     complete_window_positions = pyarrow.compute.index_in(
-        pyarrow.array(
-            range(total_row_count),
-            type=pyarrow.int64(),
+        arrow_compute.build_range_array(
+            range(total_row_count)
         ),
         value_set=complete_window_sums_table['window_row'],
     )
@@ -1325,51 +1196,40 @@ def _sum_time_windows(
             return pyarrow.nulls(master_row_count)
 
         # Without any reference rows, nothing happened in any window
-        return pyarrow.array(
-            [0] * master_row_count,
-            type=pyarrow.int64(),
+        return pyarrow.repeat(
+            pyarrow.scalar(
+                0,
+                type=pyarrow.int64(),
+            ),
+            master_row_count,
         )
 
     reference_timestamps = pyarrow.compute.cast(
         reference_clock_column.reference_array,
         master_timestamps.type,
     )
-    first_master_rows = _count_boundaries_before(
-        boundaries=master_timestamps,
-        timestamps=reference_timestamps,
-    ).to_pylist()
-    expired_master_rows = _count_boundaries_before(
-        boundaries=master_timestamps,
-        timestamps=_shift_timestamps(
+    first_master_rows = arrow_compute.count_values_before(
+        cutoffs=reference_timestamps,
+        sorted_values=master_timestamps,
+    )
+    expired_master_rows = arrow_compute.count_values_before(
+        cutoffs=_shift_timestamps(
             reference_timestamps,
             window,
         ),
-    ).to_pylist()
-
-    window_rows: list[int] = []
-    window_value_rows: list[int] = []
-    for (value_row, first_master_row) in enumerate(first_master_rows):
-        if first_master_row is None:
-            continue
-
-        window_master_rows = range(
-            first_master_row,
-            expired_master_rows[value_row],
-        )
-        window_rows.extend(window_master_rows)
-        window_value_rows.extend([value_row] * len(window_master_rows))
-
+        sorted_values=master_timestamps,
+    )
+    # Each reference row gets a copy in each master clock row's window it counts in, ordered by reference row and
+    # then master clock row, so the sums add each window's values in the reference rows' order
+    (window_rows, window_value_rows) = arrow_compute.expand_row_ranges(
+        starts=first_master_rows,
+        stops=expired_master_rows,
+    )
     window_sums_table = pyarrow.table({
-        'window_row': pyarrow.array(
-            window_rows,
-            type=pyarrow.int64(),
-        ),
+        'window_row': window_rows,
         'value': pyarrow.compute.take(
             values,
-            pyarrow.array(
-                window_value_rows,
-                type=pyarrow.int64(),
-            ),
+            window_value_rows,
         ),
     }).group_by(
         'window_row',
@@ -1383,9 +1243,8 @@ def _sum_time_windows(
     ])
     window_sums = window_sums_table['value_sum'].combine_chunks()
     window_positions = pyarrow.compute.index_in(
-        pyarrow.array(
-            range(master_row_count),
-            type=pyarrow.int64(),
+        arrow_compute.build_range_array(
+            range(master_row_count)
         ),
         value_set=window_sums_table['window_row'],
     )

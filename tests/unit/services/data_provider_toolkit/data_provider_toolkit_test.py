@@ -145,6 +145,19 @@ class TestConsolidateProcessedEndpointTables:
 
         assert result.equals(expected)
 
+    def test_empty_tables(self):
+        empty_endpoint_tables = {
+            endpoint: table.slice(0, 0)
+            for (endpoint, table) in entity_tables.ENDPOINT_TABLES_CONSISTENT.items()
+        }
+        result = DataProviderToolkit.consolidate_processed_endpoint_tables(
+            processed_endpoint_tables=empty_endpoint_tables,
+            table_merge_fields=[entity_tables.MiniFundamentalRow.filing_date],
+        )
+        expected = entity_tables.CONSOLIDATED_TABLE.slice(0, 0)
+
+        assert result.equals(expected)
+
     def test_single_table(self):
         result = DataProviderToolkit.consolidate_processed_endpoint_tables(
             processed_endpoint_tables=entity_tables.ENDPOINT_TABLES_SINGLE,

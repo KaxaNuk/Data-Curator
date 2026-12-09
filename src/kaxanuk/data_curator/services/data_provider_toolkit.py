@@ -28,6 +28,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderToolkitNoDataError,
     DataProviderToolkitRuntimeError,
 )
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.data_column import DataColumn
 
 
@@ -249,7 +250,7 @@ class DataProviderToolkit:
         key_table_with_order = merged_key_table.add_column(
             0,
             order_col_name,
-            pyarrow.array(range(merged_key_table.num_rows))
+            arrow_compute.build_range_array(range(merged_key_table.num_rows))
         )
 
         # Align all tables to the master primary key list and create validity masks in one pass
@@ -610,7 +611,7 @@ class DataProviderToolkit:
         common_with_order = common_rows_table.add_column(
             0,
             order_col_name,
-            pyarrow.array(range(common_rows_table.num_rows))
+            arrow_compute.build_range_array(range(common_rows_table.num_rows))
         )
 
         # Strategy: Replace NULLs with unique placeholder values that won't collide
@@ -1315,7 +1316,7 @@ class DataProviderToolkit:
 
         # Add a temporary row index column to track matched rows positionally
         row_index_col_name = "__temp_row_index__"
-        indices_array = pyarrow.array(
+        indices_array = arrow_compute.build_range_array(
             range(table_combined.num_rows)
         )
         table_with_index = table_combined.append_column(

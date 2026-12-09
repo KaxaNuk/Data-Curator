@@ -9,6 +9,7 @@ import datetime
 import pyarrow
 
 from kaxanuk.data_curator.exceptions import DataColumnSyncError
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.data_column import (
     BEFORE_MASTER_CLOCK_INDEX,
     FIXED_PERIOD_SECONDS,
@@ -30,9 +31,11 @@ class ConsolidationMethods:
     """
     Methods for consolidating the reference array rows belonging to each master clock row into a single row.
 
-    Each method except `infill_last` and `null` uses the PyArrow grouped aggregation with its same name, and the
-    master clock rows without any reference array rows get null. Only `infill_last` uses the reference array rows
-    before the first master clock row, which the downscale methods mark with BEFORE_MASTER_CLOCK_INDEX.
+    Each method except `first`, `infill_last`, `last` and `null` uses the PyArrow grouped aggregation with its same
+    name, and the master clock rows without any reference array rows get null. The `first`, `infill_last` and `last`
+    methods select their rows by their positions instead, as PyArrow's grouped first and last aggregations lack
+    kernels for some types, like decimals. Only `infill_last` uses the reference array rows before the first master
+    clock row, which the downscale methods mark with BEFORE_MASTER_CLOCK_INDEX.
     """
 
     @staticmethod
@@ -55,12 +58,12 @@ class ConsolidationMethods:
 
         Returns
         -------
-        The first reference array row belonging to each master clock row
+        The first valid reference array row belonging to each master clock row
         """
-        return ConsolidationMethods._aggregate(
-            aggregation='first',
+        return ConsolidationMethods._take_selected_rows(
             master_row_count=master_row_count,
             master_row_indices=master_row_indices,
+            position_aggregation='min',
             reference_array=reference_array,
         )
 
@@ -96,52 +99,31 @@ class ConsolidationMethods:
         if pyarrow.types.is_null(reference_array.type):
             return pyarrow.nulls(master_row_count)
 
-        rows_table = pyarrow.Table.from_arrays(
-            [
-                master_row_indices,
-                reference_array,
-            ],
-            names=[
-                'master_row',
-                'value',
-            ],
+        # The rows before the master clock keep their own group, holding the state of the first master clock rows,
+        # and keeping the nulls lets a newer null replace an older value
+        selected_positions_table = ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=master_row_indices,
+            position_aggregation='max',
+            reference_array=reference_array,
+            skip_nulls=False,
         )
-        # The reference array rows after the master clock don't belong to any master clock row, while the ones before
-        # it keep their own group, holding the state of the first master clock rows
-        assigned_rows_table = rows_table.filter(
-            pyarrow.compute.is_valid(
-                rows_table['master_row']
-            )
+        master_rows = arrow_compute.build_range_array(
+            range(master_row_count)
         )
-        # TODO: PyArrow (as of 26.0.1) has no decimal128 kernel for the grouped first and last aggregations, so
-        # consolidating decimal columns with infill_last raises an ArrowNotImplementedError. Aggregate the rows'
-        # positions instead of their values, and then take the values at those positions.
-        # The ordered aggregations require disabling threads, and keeping the nulls lets a newer null replace an older
-        # value
-        consolidated_table = assigned_rows_table.group_by(
-            'master_row',
-            use_threads=False,
-        ).aggregate([
-            (
-                'value',
-                'last',
-                pyarrow.compute.ScalarAggregateOptions(skip_nulls=False),
-            ),
-        ])
-        master_rows = pyarrow.array(
-            range(master_row_count),
-            type=pyarrow.int64(),
+        latest_selected_rows = arrow_compute.match_latest_rows(
+            allow_exact_matches=True,
+            cutoffs=master_rows,
+            values=selected_positions_table['master_row'].combine_chunks(),
         )
-        latest_consolidated_rows = _match_latest_reference_rows(
-            master_timestamps=master_rows,
-            reference_timestamps=consolidated_table['master_row'].combine_chunks(),
-        )
-        infilled_values = pyarrow.compute.take(
-            consolidated_table['value_last'],
-            latest_consolidated_rows,
+        latest_positions = pyarrow.compute.take(
+            selected_positions_table['position'].combine_chunks(),
+            latest_selected_rows,
         )
 
-        return infilled_values.combine_chunks()
+        return pyarrow.compute.take(
+            reference_array,
+            latest_positions,
+        )
 
     @staticmethod
     def last(
@@ -163,12 +145,12 @@ class ConsolidationMethods:
 
         Returns
         -------
-        The last reference array row belonging to each master clock row
+        The last valid reference array row belonging to each master clock row
         """
-        return ConsolidationMethods._aggregate(
-            aggregation='last',
+        return ConsolidationMethods._take_selected_rows(
             master_row_count=master_row_count,
             master_row_indices=master_row_indices,
+            position_aggregation='max',
             reference_array=reference_array,
         )
 
@@ -396,9 +378,6 @@ class ConsolidationMethods:
                 rows_table['master_row']
             )
         )
-        # TODO: PyArrow (as of 26.0.1) has no decimal128 kernel for the grouped first and last aggregations, so
-        # consolidating decimal columns with first or last raises an ArrowNotImplementedError. Aggregate the rows'
-        # positions instead of their values, and then take the values at those positions.
         # The ordered aggregations, like first and last, require disabling threads
         consolidated_table = assigned_rows_table.group_by(
             'master_row',
@@ -409,9 +388,8 @@ class ConsolidationMethods:
                 aggregation,
             ),
         ])
-        master_rows = pyarrow.array(
-            range(master_row_count),
-            type=pyarrow.int64(),
+        master_rows = arrow_compute.build_range_array(
+            range(master_row_count)
         )
         consolidated_rows = pyarrow.compute.index_in(
             master_rows,
@@ -423,6 +401,136 @@ class ConsolidationMethods:
         )
 
         return consolidated_values.combine_chunks()
+
+    @staticmethod
+    def _calculate_selected_row_positions(
+        *,
+        master_row_indices: pyarrow.Int64Array,
+        position_aggregation: str,
+        reference_array: pyarrow.Array,
+        skip_nulls: bool,
+    ) -> pyarrow.Table:
+        """
+        Return the position of the first or last reference array row belonging to each master clock row with any.
+
+        Aggregating the rows' positions instead of their values works for any value type, unlike PyArrow's grouped first
+        and last aggregations, which lack kernels for some types, like decimals.
+
+        Parameters
+        ----------
+        master_row_indices
+            The index of the master clock row each reference array row belongs to
+        position_aggregation
+            The PyArrow grouped aggregation of the positions: 'min' for selecting the first row, or 'max' for the last
+        reference_array
+            The data at the reference clock's scale
+        skip_nulls
+            Whether to skip the reference array rows with null values
+
+        Returns
+        -------
+        The 'master_row' index of each master clock row with any rows, and the 'position' of its selected reference
+        array row. The rows before the master clock keep their own group, under BEFORE_MASTER_CLOCK_INDEX.
+        """
+        positions = arrow_compute.build_range_array(
+            range(len(reference_array))
+        )
+        rows_table = pyarrow.Table.from_arrays(
+            [
+                master_row_indices,
+                positions,
+            ],
+            names=[
+                'master_row',
+                'position',
+            ],
+        )
+        # The reference array rows outside all the master clock rows don't belong to any of them
+        assigned_rows_mask = pyarrow.compute.is_valid(master_row_indices)
+        if skip_nulls:
+            selectable_rows_mask = pyarrow.compute.and_(
+                assigned_rows_mask,
+                pyarrow.compute.is_valid(reference_array),
+            )
+        else:
+            selectable_rows_mask = assigned_rows_mask
+
+        selectable_rows_table = rows_table.filter(selectable_rows_mask)
+        # Threads only slow down grouping the arrays of a single column
+        aggregated_positions_table = selectable_rows_table.group_by(
+            'master_row',
+            use_threads=False,
+        ).aggregate([
+            (
+                'position',
+                position_aggregation,
+            ),
+        ])
+
+        return pyarrow.Table.from_arrays(
+            [
+                aggregated_positions_table['master_row'],
+                aggregated_positions_table[f'position_{position_aggregation}'],
+            ],
+            names=[
+                'master_row',
+                'position',
+            ],
+        )
+
+    @staticmethod
+    def _take_selected_rows(
+        *,
+        master_row_count: int,
+        master_row_indices: pyarrow.Int64Array,
+        position_aggregation: str,
+        reference_array: pyarrow.Array,
+    ) -> pyarrow.Array:
+        """
+        Consolidate the reference array rows belonging to each master clock row into their first or last valid row.
+
+        Parameters
+        ----------
+        master_row_count
+            The number of master clock rows
+        master_row_indices
+            The index of the master clock row each reference array row belongs to
+        position_aggregation
+            The PyArrow grouped aggregation of the positions: 'min' for selecting the first row, or 'max' for the last
+        reference_array
+            The data at the reference clock's scale
+
+        Returns
+        -------
+        The selected reference array row of each master clock row, or null for the master clock rows without any valid
+        rows
+        """
+        if pyarrow.types.is_null(reference_array.type):
+            return pyarrow.nulls(master_row_count)
+
+        # The rows before the master clock get their own group, which the master clock rows ignore
+        selected_positions_table = ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=master_row_indices,
+            position_aggregation=position_aggregation,
+            reference_array=reference_array,
+            skip_nulls=True,
+        )
+        master_rows = arrow_compute.build_range_array(
+            range(master_row_count)
+        )
+        selected_rows = pyarrow.compute.index_in(
+            master_rows,
+            value_set=selected_positions_table['master_row'],
+        )
+        selected_positions = pyarrow.compute.take(
+            selected_positions_table['position'].combine_chunks(),
+            selected_rows,
+        )
+
+        return pyarrow.compute.take(
+            reference_array,
+            selected_positions,
+        )
 
 
 class DownscaleMethods:
@@ -540,9 +648,8 @@ class DownscaleMethods:
                 reference_row_count,
                 type=pyarrow.int64(),
             ),
-            pyarrow.array(
-                range(len(master_periods)),
-                type=pyarrow.int64(),
+            arrow_compute.build_range_array(
+                range(len(master_periods))
             ),
         ])
         sorted_positions = pyarrow.compute.sort_indices(combined_periods)
@@ -613,9 +720,8 @@ class UpscaleMethods:
         # index_in matches the first of any duplicate reference periods, so matching against the reversed reference
         # periods gets the last one instead
         reference_row_count = len(reference_periods)
-        reversed_reference_rows = pyarrow.array(
-            range(reference_row_count - 1, -1, -1),
-            type=pyarrow.int64(),
+        reversed_reference_rows = arrow_compute.build_range_array(
+            range(reference_row_count - 1, -1, -1)
         )
         reversed_reference_periods = pyarrow.compute.take(
             reference_periods,
@@ -684,9 +790,10 @@ class UpscaleMethods:
             timestamps=reference_timestamps,
         )
 
-        return _match_latest_reference_rows(
-            master_timestamps=master_period_ends,
-            reference_timestamps=reference_period_ends,
+        return arrow_compute.match_latest_rows(
+            allow_exact_matches=True,
+            cutoffs=master_period_ends,
+            values=reference_period_ends,
         )
 
     @staticmethod
@@ -722,9 +829,10 @@ class UpscaleMethods:
             reference_clock_column=reference_clock_column,
         )
 
-        return _match_latest_reference_rows(
-            master_timestamps=master_clock_column.reference_array,
-            reference_timestamps=reference_timestamps,
+        return arrow_compute.match_latest_rows(
+            allow_exact_matches=True,
+            cutoffs=master_clock_column.reference_array,
+            values=reference_timestamps,
         )
 
 
@@ -864,9 +972,10 @@ def _calculate_reference_periods(
     master_period_starts = master_clock_column.reference_array
     latest_master_period_starts = pyarrow.compute.take(
         master_period_starts,
-        _match_latest_boundary_rows(
-            boundaries=master_period_starts,
-            timestamps=reference_timestamps,
+        arrow_compute.match_latest_rows(
+            allow_exact_matches=True,
+            cutoffs=reference_timestamps,
+            values=master_period_starts,
         ),
     )
     latest_master_period_ends = pyarrow.compute.add(
@@ -999,135 +1108,4 @@ def _mark_rows_before_master_clock(
             type=pyarrow.int64(),
         ),
         master_row_indices,
-    )
-
-
-def _match_latest_boundary_rows(
-    *,
-    boundaries: pyarrow.Array,
-    timestamps: pyarrow.Array,
-) -> pyarrow.Int64Array:
-    """
-    Match each timestamp to the latest boundary at or before it.
-
-    Unlike in `_match_latest_reference_rows`, the matched timestamps don't need to be sorted, while the boundaries
-    they get matched to do.
-
-    Parameters
-    ----------
-    boundaries
-        The timestamps to match against, distinct and sorted from earliest to latest, like a master clock's timestamps
-    timestamps
-        The timestamps to match, with the same type as the boundaries
-
-    Returns
-    -------
-    The index of the latest boundary at or before each timestamp, or null for the timestamps before all the boundaries,
-    as well as for the null timestamps
-    """
-    boundary_count = len(boundaries)
-    timestamp_count = len(timestamps)
-
-    # Placing the boundaries before the timestamps keeps them first among equal values through the stable sort, so each
-    # timestamp also matches the boundary equal to it
-    combined_values = pyarrow.concat_arrays([
-        boundaries,
-        timestamps,
-    ])
-    combined_boundary_rows = pyarrow.concat_arrays([
-        pyarrow.array(
-            range(boundary_count),
-            type=pyarrow.int64(),
-        ),
-        pyarrow.nulls(
-            timestamp_count,
-            type=pyarrow.int64(),
-        ),
-    ])
-    sorted_positions = pyarrow.compute.sort_indices(combined_values)
-    sorted_boundary_rows = pyarrow.compute.take(
-        combined_boundary_rows,
-        sorted_positions,
-    )
-
-    # Each timestamp gets the latest boundary sorted before it, and sorting the sorted positions inverts the sort,
-    # getting back the timestamps in their own order
-    latest_boundary_rows = pyarrow.compute.fill_null_forward(sorted_boundary_rows)
-    unsorted_positions = pyarrow.compute.sort_indices(sorted_positions)
-    timestamp_latest_boundary_rows = pyarrow.compute.take(
-        latest_boundary_rows,
-        unsorted_positions.slice(boundary_count, timestamp_count),
-    )
-
-    # The null timestamps get sorted after all the boundaries, so they need their match removed
-    return pyarrow.compute.if_else(
-        pyarrow.compute.is_null(timestamps),
-        pyarrow.scalar(
-            None,
-            type=pyarrow.int64(),
-        ),
-        timestamp_latest_boundary_rows,
-    )
-
-
-def _match_latest_reference_rows(
-    *,
-    master_timestamps: pyarrow.Array,
-    reference_timestamps: pyarrow.Array,
-) -> pyarrow.Int64Array:
-    """
-    Match each master timestamp to the latest reference timestamp at or before it.
-
-    When several reference timestamps are equal, the last one gets matched. The reference timestamps don't need to be
-    sorted, and the null ones never get matched.
-
-    Parameters
-    ----------
-    master_timestamps
-        The master clock's timestamps, or the timestamps derived from them, sorted from earliest to latest, with
-        repetitions allowed
-    reference_timestamps
-        The reference clock's timestamps, or the timestamps derived from them, with the same type as the master ones
-
-    Returns
-    -------
-    The index of the matching reference timestamp for each master timestamp, or null for the master timestamps before
-    all the reference timestamps
-    """
-    reference_row_count = len(reference_timestamps)
-
-    # Placing the reference timestamps before the master timestamps keeps them first among equal timestamps through
-    # the stable sort, so each reference timestamp also matches the master timestamp equal to it, while the null
-    # timestamps get sorted at the end, after all the master timestamps
-    combined_timestamps = pyarrow.concat_arrays([
-        reference_timestamps,
-        master_timestamps,
-    ])
-    combined_reference_rows = pyarrow.concat_arrays([
-        pyarrow.array(
-            range(reference_row_count),
-            type=pyarrow.int64(),
-        ),
-        pyarrow.nulls(
-            len(master_timestamps),
-            type=pyarrow.int64(),
-        ),
-    ])
-    sorted_positions = pyarrow.compute.sort_indices(combined_timestamps)
-    sorted_reference_rows = pyarrow.compute.take(
-        combined_reference_rows,
-        sorted_positions,
-    )
-
-    # Each master timestamp gets the latest reference timestamp sorted before it, and as the master timestamps are
-    # already sorted, they keep their order through the stable sort
-    infilled_reference_rows = pyarrow.compute.fill_null_forward(sorted_reference_rows)
-    master_row_mask = pyarrow.compute.greater_equal(
-        sorted_positions,
-        reference_row_count,
-    )
-
-    return pyarrow.compute.filter(
-        infilled_reference_rows,
-        master_row_mask,
     )

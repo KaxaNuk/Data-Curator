@@ -78,6 +78,7 @@ from kaxanuk.data_curator.exceptions import (
     IdentifierNotFoundError,
     InjectedDependencyError,
 )
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.data_column import (
     DataColumn,
     ReferencePeriods,
@@ -1352,7 +1353,7 @@ class Sharadar(
             FundamentalsDataBlock.get_field_qualified_name(FundamentalDataRow.fiscal_year),
             FundamentalsDataBlock.get_field_qualified_name(FundamentalDataRow.fiscal_period),
         ]
-        row_positions = pyarrow.array(range(consolidated_table.num_rows))
+        row_positions = arrow_compute.build_range_array(range(consolidated_table.num_rows))
         latest_label_positions = (
             consolidated_table
             .select(label_column_names)

@@ -1,3 +1,5 @@
+import decimal
+
 import pyarrow
 import pytest
 
@@ -43,6 +45,20 @@ class TestFirst:
             2,
         )
         expected = pyarrow.array([1, 2])
+
+        assert result.equals(expected)
+
+    def test_decimal_values(self):
+        # PyArrow's grouped first and last aggregations lack decimal kernels, so the rows get selected by position
+        result = clock_sync_methods.ConsolidationMethods.first(
+            pyarrow.array([decimal.Decimal('1.5'), decimal.Decimal('5.5'), None, decimal.Decimal('2.5')]),
+            pyarrow.array(
+                [0, 0, 0, 1],
+                type=pyarrow.int64(),
+            ),
+            2,
+        )
+        expected = pyarrow.array([decimal.Decimal('1.5'), decimal.Decimal('2.5')])
 
         assert result.equals(expected)
 
@@ -143,6 +159,20 @@ class TestInfillLast:
 
         assert result.equals(expected)
 
+    def test_decimal_values(self):
+        # The newer null replaces the older value before the master clock, until master row 1 changes it
+        result = clock_sync_methods.ConsolidationMethods.infill_last(
+            pyarrow.array([decimal.Decimal('1.5'), decimal.Decimal('5.5'), None, decimal.Decimal('2.5')]),
+            pyarrow.array(
+                [-1, -1, -1, 1],
+                type=pyarrow.int64(),
+            ),
+            3,
+        )
+        expected = pyarrow.array([None, decimal.Decimal('2.5'), decimal.Decimal('2.5')])
+
+        assert result.equals(expected)
+
     def test_null_array(
         self,
         master_row_indices,
@@ -201,6 +231,20 @@ class TestLast:
             2,
         )
         expected = pyarrow.array([3, 4])
+
+        assert result.equals(expected)
+
+    def test_decimal_values(self):
+        # PyArrow's grouped first and last aggregations lack decimal kernels, so the rows get selected by position
+        result = clock_sync_methods.ConsolidationMethods.last(
+            pyarrow.array([decimal.Decimal('1.5'), decimal.Decimal('5.5'), None, decimal.Decimal('2.5')]),
+            pyarrow.array(
+                [0, 0, 0, 1],
+                type=pyarrow.int64(),
+            ),
+            2,
+        )
+        expected = pyarrow.array([decimal.Decimal('5.5'), decimal.Decimal('2.5')])
 
         assert result.equals(expected)
 
@@ -535,5 +579,159 @@ class TestPrivateAggregate:
             [None, None],
             type=pyarrow.int64(),
         )
+
+        assert result.equals(expected)
+
+
+class TestPrivateCalculateSelectedRowPositions:
+    def test_first_valid_rows(
+        self,
+        master_row_indices,
+        reference_array,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=master_row_indices,
+            position_aggregation='min',
+            reference_array=reference_array,
+            skip_nulls=True,
+        )
+        expected = {
+            'master_row': [0, 2],
+            'position': [1, 4],
+        }
+
+        assert result.sort_by('master_row').to_pydict() == expected
+
+    def test_last_valid_rows(
+        self,
+        master_row_indices,
+        reference_array,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=master_row_indices,
+            position_aggregation='max',
+            reference_array=reference_array,
+            skip_nulls=True,
+        )
+        expected = {
+            'master_row': [0, 2],
+            'position': [2, 4],
+        }
+
+        assert result.sort_by('master_row').to_pydict() == expected
+
+    def test_last_rows_keeping_nulls(
+        self,
+        master_row_indices,
+        reference_array,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=master_row_indices,
+            position_aggregation='max',
+            reference_array=reference_array,
+            skip_nulls=False,
+        )
+        expected = {
+            'master_row': [0, 2],
+            'position': [3, 4],
+        }
+
+        assert result.sort_by('master_row').to_pydict() == expected
+
+    def test_reference_rows_before_master_clock(self):
+        result = clock_sync_methods.ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=pyarrow.array(
+                [-1, -1, 1],
+                type=pyarrow.int64(),
+            ),
+            position_aggregation='max',
+            reference_array=pyarrow.array([1, 2, 3]),
+            skip_nulls=False,
+        )
+        expected = {
+            'master_row': [-1, 1],
+            'position': [1, 2],
+        }
+
+        assert result.sort_by('master_row').to_pydict() == expected
+
+    def test_empty_reference_array(self):
+        result = clock_sync_methods.ConsolidationMethods._calculate_selected_row_positions(
+            master_row_indices=pyarrow.array(
+                [],
+                type=pyarrow.int64(),
+            ),
+            position_aggregation='max',
+            reference_array=pyarrow.array(
+                [],
+                type=pyarrow.int64(),
+            ),
+            skip_nulls=False,
+        )
+        expected = {
+            'master_row': [],
+            'position': [],
+        }
+
+        assert result.to_pydict() == expected
+
+
+class TestPrivateTakeSelectedRows:
+    def test_first_valid_rows(
+        self,
+        master_row_indices,
+        reference_array,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._take_selected_rows(
+            master_row_count=3,
+            master_row_indices=master_row_indices,
+            position_aggregation='min',
+            reference_array=reference_array,
+        )
+        expected = pyarrow.array([5, None, 3])
+
+        assert result.equals(expected)
+
+    def test_last_valid_rows(
+        self,
+        master_row_indices,
+        reference_array,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._take_selected_rows(
+            master_row_count=3,
+            master_row_indices=master_row_indices,
+            position_aggregation='max',
+            reference_array=reference_array,
+        )
+        expected = pyarrow.array([2, None, 3])
+
+        assert result.equals(expected)
+
+    def test_reference_rows_before_master_clock(self):
+        # The rows before the master clock keep their own group, which the master clock rows ignore
+        result = clock_sync_methods.ConsolidationMethods._take_selected_rows(
+            master_row_count=2,
+            master_row_indices=pyarrow.array(
+                [-1, 0],
+                type=pyarrow.int64(),
+            ),
+            position_aggregation='max',
+            reference_array=pyarrow.array([1, 2]),
+        )
+        expected = pyarrow.array([2, None])
+
+        assert result.equals(expected)
+
+    def test_null_array(
+        self,
+        master_row_indices,
+    ):
+        result = clock_sync_methods.ConsolidationMethods._take_selected_rows(
+            master_row_count=3,
+            master_row_indices=master_row_indices,
+            position_aggregation='max',
+            reference_array=pyarrow.nulls(6),
+        )
+        expected = pyarrow.nulls(3)
 
         assert result.equals(expected)
