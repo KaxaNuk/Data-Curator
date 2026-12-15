@@ -1,7 +1,26 @@
+"""
+Financial Modeling Prep data provider.
+
+Reads the end of day prices, financial statements, dividends and splits of the Financial Modeling Prep stable API,
+through `FinancialModelingPrepClient`, which the provider keeps in a class variable so it can be replaced.
+
+Behaviours of the API the client and provider rely on:
+
+* Unknown symbols are answered with an empty list and a 200 status, not with an error.
+* Free plans answer any ``limit`` above 5 with a 402 status, the same status with which every plan answers a symbol
+  it doesn't cover, so the two are told apart by their body text.
+* Without ``limit``, the statements endpoints return only their latest 5 records.
+* Invalid parameter values, like an unknown ``period``, are silently ignored rather than reported.
+"""
+
 import datetime
 import enum
+import http
+import json
 import logging
+import re
 import typing
+import urllib.parse
 
 import pyarrow
 import pyarrow.compute
@@ -28,6 +47,8 @@ from kaxanuk.data_curator.entities import (
     MainIdentifier,
 )
 from kaxanuk.data_curator.exceptions import (
+    DataProviderAuthenticationError,
+    DataProviderFatalError,
     DataProviderMissingKeyError,
     DataProviderMultiEndpointCommonDataOrderError,
     DataProviderMultiEndpointCommonDataDiscrepancyError,
@@ -47,15 +68,296 @@ from kaxanuk.data_curator.services.data_provider_toolkit import (
     EndpointFieldMap,
     PreprocessedFieldMapping,
 )
+from kaxanuk.data_curator.services.http_client import (
+    HttpClient,
+    HttpErrorRule,
+    HttpResponse,
+    HttpRetryPolicy,
+)
+
+
+type JsonRecord = dict[str, typing.Any]
+
+
+class FinancialModelingPrepRecordLimitError(DataProviderPaymentError):
+    """
+    Raised when the account's plan doesn't allow asking for as many records as the ``limit`` parameter does.
+
+    Free plans answer any ``limit`` above 5 with this HTTP 402 error.
+    """
+
+
+class FinancialModelingPrepClient:
+    """
+    Client for the Financial Modeling Prep stable API: authentication, response checks and the plan's record limit.
+
+    It returns the records as the API sends them; validating and packaging them is the provider's job.
+
+    Parameters
+    ----------
+    api_key
+        The Financial Modeling Prep API key
+    """
+
+    # sent as a header rather than a query parameter, so the key stays out of the URLs
+    API_KEY_HEADER = 'apikey'
+    # the key the API's error messages come under, when it sends them as JSON
+    ERROR_MESSAGE_KEY = 'Error Message'
+
+    # Paid plans accept any `limit`, and free plans at most 5. Paid accounts ask for more records than any
+    # endpoint holds for a single symbol, as the statements endpoints return only 5 unless asked for more.
+    # @todo: add logic to determine the number of statements to retrieve based on the initial date
+    MAX_RECORDS = 1000
+    FREE_PLAN_MAX_RECORDS = 5
+
+    REQUEST_TIMEOUT_SECONDS = 60.0
+    RETRY_POLICY: typing.Final = HttpRetryPolicy(
+        wait_seconds=(1.0, 5.0, 15.0, 30.0, 60.0),
+        max_wait_seconds=60.0,
+        # long enough for a rate limit counted per minute to reset
+        rate_limit_wait_seconds=(15.0, 30.0, 60.0, 60.0, 60.0),
+        max_rate_limit_wait_seconds=120.0,
+        jitter_seconds=1.0,
+    )
+    # a too high `limit` is answered with the same 402 status as a symbol the plan doesn't cover
+    ERROR_RULES: typing.Final = (
+        HttpErrorRule(
+            status_codes=frozenset({http.HTTPStatus.PAYMENT_REQUIRED}),
+            error_class=FinancialModelingPrepRecordLimitError,
+            body_pattern=re.compile(r"values for 'limit' must be"),
+        ),
+    )
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+    ):
+        self._api_key = api_key
+        # lowered to the free plan's for the rest of the run the first time the plan refuses it
+        self._records_limit = self.MAX_RECORDS
+        self._http_client = HttpClient(
+            retry_policy=self.RETRY_POLICY,
+            error_rules=self.ERROR_RULES,
+            error_message_reader=self._read_error_message,
+            timeout_seconds=self.REQUEST_TIMEOUT_SECONDS,
+        )
+
+    def fetch_daily_price_records(
+        self,
+        endpoint_url: str,
+        *,
+        symbol: str,
+        start_date: datetime.date,
+        end_date: datetime.date,
+    ) -> list[JsonRecord]:
+        """
+        Request the daily prices of a symbol between two dates, newest first.
+
+        Parameters
+        ----------
+        endpoint_url
+            The URL of one of the ``historical-price-eod`` endpoints
+        symbol
+            The symbol whose prices to request
+        start_date
+            The first date to request
+        end_date
+            The last date to request
+
+        Returns
+        -------
+        The price records, as the API sends them
+        """
+        # @todo: Each price endpoint answers with at most the newest 5000 rows of the range asked for, silently
+        #   dropping the older ones, and sends no pagination headers. To be fixed on its own branch, here, so the
+        #   provider keeps asking for its whole range at once: while a page holds at least 5000 rows (a
+        #   MAX_DAILY_PRICE_ROWS_PER_RESPONSE constant), request the same range again with `to` set to the day
+        #   before the page's oldest date, stopping at the first shorter page. Check every page is in strictly
+        #   descending date order and entirely older than the previous one, raising a non-retryable error
+        #   otherwise, and cap the number of pages to rule out endless loops.
+
+        return self.fetch_records(
+            endpoint_url,
+            {
+                'symbol': symbol,
+                'from': start_date.isoformat(),
+                'to': end_date.isoformat(),
+            },
+        )
+
+    def fetch_limited_records(
+        self,
+        endpoint_url: str,
+        params: dict[str, str],
+    ) -> list[JsonRecord]:
+        """
+        Request an endpoint that caps its records with ``limit``, asking for as many as the account's plan allows.
+
+        The first time the plan refuses `MAX_RECORDS`, the account is taken as a free one, and this and every later
+        request asks for `FREE_PLAN_MAX_RECORDS` instead.
+
+        Parameters
+        ----------
+        endpoint_url
+            The URL of the endpoint
+        params
+            The query parameters, without ``limit``
+
+        Returns
+        -------
+        The records, as the API sends them
+
+        Raises
+        ------
+        FinancialModelingPrepRecordLimitError
+            When the plan refuses even `FREE_PLAN_MAX_RECORDS`
+        """
+        try:
+
+            return self.fetch_records(
+                endpoint_url,
+                {
+                    **params,
+                    'limit': str(self._records_limit),
+                },
+            )
+        except FinancialModelingPrepRecordLimitError:
+            if self._records_limit <= self.FREE_PLAN_MAX_RECORDS:
+
+                raise   # not even the free plan's limit was accepted
+
+        self._records_limit = self.FREE_PLAN_MAX_RECORDS
+        msg = " ".join([
+            "Financial Modeling Prep free plan detected: the fundamental, dividend and split data of each identifier",
+            f"are limited to its latest {self.FREE_PLAN_MAX_RECORDS} records",
+        ])
+        logging.getLogger(__name__).warning(msg)
+
+        return self.fetch_records(
+            endpoint_url,
+            {
+                **params,
+                'limit': str(self._records_limit),
+            },
+        )
+
+    def fetch_records(
+        self,
+        endpoint_url: str,
+        params: dict[str, str],
+    ) -> list[JsonRecord]:
+        """
+        Request an endpoint once, and return the records it answers with.
+
+        Parameters
+        ----------
+        endpoint_url
+            The URL of the endpoint
+        params
+            The query parameters
+
+        Returns
+        -------
+        The records, as the API sends them
+
+        Raises
+        ------
+        DataProviderApiError
+            The subclass the request failed with
+        DataProviderFatalError
+            When the response is not a JSON list of records
+        """
+        request_label = f"Financial Modeling Prep endpoint {urllib.parse.urlsplit(endpoint_url).path}"
+        response = self._http_client.get(
+            HttpClient.build_url(
+                endpoint_url,
+                params,
+            ),
+            request_label=request_label,
+            headers={
+                self.API_KEY_HEADER: self._api_key,
+            },
+        )
+
+        try:
+            records = json.loads(response.text)
+        except json.JSONDecodeError as error:
+            msg = f"{request_label} returned a response that is not valid JSON: {error}"
+
+            raise DataProviderFatalError(response.status, msg) from error
+
+        if (
+            isinstance(records, dict)
+            and self.ERROR_MESSAGE_KEY in records
+        ):
+            # the API sends its errors with an error status, but in case one comes with a successful one
+            msg = f"{request_label}: {records[self.ERROR_MESSAGE_KEY]}"
+
+            raise DataProviderFatalError(response.status, msg)
+
+        if (
+            not isinstance(records, list)
+            or not all(
+                isinstance(record, dict)
+                for record in records
+            )
+        ):
+            msg = f"{request_label} returned a response that is not a list of records"
+
+            raise DataProviderFatalError(response.status, msg)
+
+        return records
+
+    @classmethod
+    def _read_error_message(
+        cls,
+        response: HttpResponse,
+    ) -> str:
+        """
+        Return the error message of a failed response, which the API sends as JSON or as plain text.
+
+        Parameters
+        ----------
+        response
+            The failed response
+
+        Returns
+        -------
+        The message under the JSON error message key, or the body's text otherwise
+        """
+        try:
+            payload = json.loads(response.text)
+        except json.JSONDecodeError:
+            # some errors come as plain text, despite their JSON content type
+            payload = None
+
+        if (
+            isinstance(payload, dict)
+            and isinstance(payload.get(cls.ERROR_MESSAGE_KEY), str)
+        ):
+
+            return payload[cls.ERROR_MESSAGE_KEY]
+
+        return HttpClient.read_error_body_text(response)
 
 
 class FinancialModelingPrep(
     DataProviderInterface,      # this is the interface all data providers have to implement
 ):
+    """
+    Financial Modeling Prep data provider.
+
+    Parameters
+    ----------
+    api_key
+        The api key for connecting to the provider
+    """
+
+    # the client every request goes through; a class variable so tests can replace it in a subclass
+    _financial_modeling_prep_client: type[FinancialModelingPrepClient] = FinancialModelingPrepClient
+
     CONNECTION_VALIDATION_TICKER = 'AAPL'   # will be used to validate we can connect
-    MAX_RECORDS_DOWNLOAD_LIMIT = 1000
-    MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT = 5
-    # @todo: add logic to determine number of statements to retrieve based on initial date
     FILING_DATE_FIELD_NAME = "filing_date"
     PERIOD_END_DATE_PROVIDER_FIELD_NAME = 'date'
 
@@ -75,8 +377,6 @@ class FinancialModelingPrep(
         SEARCH_TICKER = 'https://financialmodelingprep.com/stable/search-symbol'
         STOCK_DIVIDEND = 'https://financialmodelingprep.com/stable/dividends'
         STOCK_SPLIT = 'https://financialmodelingprep.com/stable/splits'
-
-    _is_paid_account_plan = None
 
     _dividend_data_endpoint_map: typing.Final[EndpointFieldMap] = {
         Endpoints.STOCK_DIVIDEND: {
@@ -360,7 +660,7 @@ class FinancialModelingPrep(
         ):
             raise DataProviderMissingKeyError
 
-        self.api_key = api_key
+        self.client = self._financial_modeling_prep_client(api_key=api_key)
 
     @classmethod
     def get_data_block_endpoint_tag_map(cls) -> DataBlockEndpointTagMap:
@@ -396,48 +696,19 @@ class FinancialModelingPrep(
 
         Raises
         ------
-        ConnectionError
+        DataProviderApiError
+            The subclass a request failed with
         """
-        if self._get_paid_account_status() is False:
-            max_records_download_limit = self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT
-        else:
-            max_records_download_limit = self.MAX_RECORDS_DOWNLOAD_LIMIT
-
-        endpoint_id = self.Endpoints.STOCK_DIVIDEND.name
-
-        try:
-            # Attempt to download the data, possibly with a paid account download limit
-            dividend_raw_data = self._request_data(
-                endpoint_id,
-                self.Endpoints.STOCK_DIVIDEND,
-                main_identifier,
-                {
-                    'apikey': self.api_key,
-                    'limit': max_records_download_limit,
-                    'symbol': main_identifier,
-                }
-            )
-        except DataProviderPaymentError as error:
-            if self._get_paid_account_status() is None:
-                # Attempt to download the data with a free account download limit
-                dividend_raw_data = self._request_data(
-                    endpoint_id,
-                    self.Endpoints.STOCK_DIVIDEND,
-                    main_identifier,
-                    {
-                        'apikey': self.api_key,
-                        'limit': self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT,
-                        'symbol': main_identifier,
-                    }
-                )
-                # If the download actually completed this time, looks like we're using a free account
-                self._set_paid_account_status(is_paid_account_plan=False)
-            else:
-                raise error
+        dividend_records = self.client.fetch_limited_records(
+            self.Endpoints.STOCK_DIVIDEND,
+            {
+                'symbol': main_identifier,
+            },
+        )
 
         endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
             self.Endpoints.STOCK_DIVIDEND:
-                dividend_raw_data
+                json.dumps(dividend_records)
         })
 
         empty_dividend_data = DividendData(
@@ -558,81 +829,34 @@ class FinancialModelingPrep(
 
         Raises
         ------
-        ConnectionError
-
+        DataProviderApiError
+            The subclass a request failed with
         """
-        if self._get_paid_account_status() is False:
-            max_records_download_limit = self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT
-        else:
-            max_records_download_limit = self.MAX_RECORDS_DOWNLOAD_LIMIT
-
-        income_endpoint_id = self.Endpoints.INCOME_STATEMENT.name
-
-        try:
-            # Attempt to download the data, possibly with a paid account download limit
-            fundamental_income_raw_data = self._request_data(
-                income_endpoint_id,
-                self.Endpoints.INCOME_STATEMENT,
-                main_identifier,
-                {
-                    'apikey': self.api_key,
-                    'limit': max_records_download_limit,
-                    'period': self._periods[period],
-                    'symbol': main_identifier,
-                }
-            )
-        except DataProviderPaymentError as error:
-            if self._get_paid_account_status() is None:
-                # Attempt to download the data with a free account download limit
-                fundamental_income_raw_data = self._request_data(
-                    income_endpoint_id,
-                    self.Endpoints.INCOME_STATEMENT,
-                    main_identifier,
-                    {
-                        'apikey': self.api_key,
-                        'limit': self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT,
-                        'period': self._periods[period],
-                        'symbol': main_identifier,
-                    }
-                )
-                # If the download actually completed this time, looks like we're using a free account
-                self._set_paid_account_status(is_paid_account_plan=False)
-                max_records_download_limit = self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT
-            else:
-                raise error
-
-        balance_endpoint_id = self.Endpoints.BALANCE_SHEET_STATEMENT.name
-        fundamental_balance_sheet_raw_data = self._request_data(
-            balance_endpoint_id,
-            self.Endpoints.BALANCE_SHEET_STATEMENT,
-            main_identifier,
-            {
-                'apikey': self.api_key,
-                'limit': max_records_download_limit,
-                'period': self._periods[period],
-                'symbol': main_identifier,
-            }
+        statement_params = {
+            'period': self._periods[period],
+            'symbol': main_identifier,
+        }
+        # the income statement is requested first, so a free plan is detected before the other statements
+        income_statement_records = self.client.fetch_limited_records(
+            self.Endpoints.INCOME_STATEMENT,
+            statement_params,
         )
-        cashflow_endpoint_id = self.Endpoints.CASH_FLOW_STATEMENT.name
-        fundamental_cash_flow_raw_data = self._request_data(
-            cashflow_endpoint_id,
+        balance_sheet_records = self.client.fetch_limited_records(
+            self.Endpoints.BALANCE_SHEET_STATEMENT,
+            statement_params,
+        )
+        cash_flow_statement_records = self.client.fetch_limited_records(
             self.Endpoints.CASH_FLOW_STATEMENT,
-            main_identifier,
-            {
-                'apikey': self.api_key,
-                'limit': max_records_download_limit,
-                'period': self._periods[period],
-                'symbol': main_identifier,
-            }
+            statement_params,
         )
 
         endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
             self.Endpoints.BALANCE_SHEET_STATEMENT:
-                fundamental_balance_sheet_raw_data,
+                json.dumps(balance_sheet_records),
             self.Endpoints.CASH_FLOW_STATEMENT:
-                fundamental_cash_flow_raw_data,
+                json.dumps(cash_flow_statement_records),
             self.Endpoints.INCOME_STATEMENT:
-                fundamental_income_raw_data,
+                json.dumps(income_statement_records),
         })
 
         empty_fundamental_data = FundamentalData(
@@ -951,49 +1175,36 @@ class FinancialModelingPrep(
 
         Raises
         ------
-        ConnectionError
+        DataProviderApiError
+            The subclass a request failed with
         IdentifierNotFoundError
+            When no endpoint returned any data for the identifier
         """
-        market_raw_unadjusted_data = self._request_data(
-            self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED.name,
+        unadjusted_records = self.client.fetch_daily_price_records(
             self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED,
-            main_identifier,
-            {
-                'apikey': self.api_key,
-                'symbol': main_identifier,
-                'from': start_date.strftime("%Y-%m-%d"),
-                'to': end_date.strftime("%Y-%m-%d"),
-            },
+            symbol=main_identifier,
+            start_date=start_date,
+            end_date=end_date,
         )
-        market_raw_split_adjusted_data = self._request_data(
-            self.Endpoints.MARKET_DATA_DAILY_SPLIT_ADJUSTED.name,
+        split_adjusted_records = self.client.fetch_daily_price_records(
             self.Endpoints.MARKET_DATA_DAILY_SPLIT_ADJUSTED,
-            main_identifier,
-            {
-                'apikey': self.api_key,
-                'symbol': main_identifier,
-                'from': start_date.strftime("%Y-%m-%d"),
-                'to': end_date.strftime("%Y-%m-%d"),
-            },
+            symbol=main_identifier,
+            start_date=start_date,
+            end_date=end_date,
         )
-        market_raw_dividend_and_split_adjusted_data = self._request_data(
-            self.Endpoints.MARKET_DATA_DAILY_DIVIDEND_AND_SPLIT_ADJUSTED.name,
+        dividend_and_split_adjusted_records = self.client.fetch_daily_price_records(
             self.Endpoints.MARKET_DATA_DAILY_DIVIDEND_AND_SPLIT_ADJUSTED,
-            main_identifier,
-            {
-                'apikey': self.api_key,
-                'symbol': main_identifier,
-                'from': start_date.strftime("%Y-%m-%d"),
-                'to': end_date.strftime("%Y-%m-%d"),
-            },
+            symbol=main_identifier,
+            start_date=start_date,
+            end_date=end_date,
         )
         endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
             self.Endpoints.MARKET_DATA_DAILY_DIVIDEND_AND_SPLIT_ADJUSTED:
-                market_raw_dividend_and_split_adjusted_data,
+                json.dumps(dividend_and_split_adjusted_records),
             self.Endpoints.MARKET_DATA_DAILY_SPLIT_ADJUSTED:
-                market_raw_split_adjusted_data,
+                json.dumps(split_adjusted_records),
             self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED:
-                market_raw_unadjusted_data,
+                json.dumps(unadjusted_records),
         })
 
         try:
@@ -1051,48 +1262,19 @@ class FinancialModelingPrep(
 
         Raises
         ------
-        ConnectionError
+        DataProviderApiError
+            The subclass a request failed with
         """
-        if self._get_paid_account_status() is False:
-            max_records_download_limit = self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT
-        else:
-            max_records_download_limit = self.MAX_RECORDS_DOWNLOAD_LIMIT
-
-        endpoint_id = self.Endpoints.STOCK_SPLIT.name
-
-        try:
-            # Attempt to download the data, possibly with a paid account download limit
-            split_raw_data = self._request_data(
-                endpoint_id,
-                self.Endpoints.STOCK_SPLIT,
-                main_identifier,
-                {
-                    'apikey': self.api_key,
-                    'limit': max_records_download_limit,
-                    'symbol': main_identifier,
-                }
-            )
-        except DataProviderPaymentError as error:
-            if self._get_paid_account_status() is None:
-                # Attempt to download the data with a free account download limit
-                split_raw_data = self._request_data(
-                    endpoint_id,
-                    self.Endpoints.STOCK_SPLIT,
-                    main_identifier,
-                    {
-                        'apikey': self.api_key,
-                        'limit': self.MAX_FREE_ACCOUNT_RECORDS_DOWNLOAD_LIMIT,
-                        'symbol': main_identifier,
-                    }
-                )
-                # If the download actually completed this time, looks like we're using a free account
-                self._set_paid_account_status(is_paid_account_plan=False)
-            else:
-                raise error
+        split_records = self.client.fetch_limited_records(
+            self.Endpoints.STOCK_SPLIT,
+            {
+                'symbol': main_identifier,
+            },
+        )
 
         endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
             self.Endpoints.STOCK_SPLIT:
-                split_raw_data
+                json.dumps(split_records)
         })
 
         empty_split_data = SplitData(
@@ -1154,59 +1336,23 @@ class FinancialModelingPrep(
 
         Returns
         -------
-        Whether `api_key` is valid
+        Whether the API key is valid
+
+        Raises
+        ------
+        DataProviderApiError
+            The subclass the test request failed with, for any failure other than the key being rejected
         """
-        if (
-            self.api_key is None
-            or len(self.api_key) < 1
-        ):
+        try:
+            self.client.fetch_records(
+                self.Endpoints.SEARCH_TICKER,
+                {
+                    'query': self.CONNECTION_VALIDATION_TICKER,
+                    'limit': '1',
+                },
+            )
+        except DataProviderAuthenticationError:
+
             return False
 
-        endpoint_id = self.Endpoints.SEARCH_TICKER.name
-        test_data = self._request_data(
-            endpoint_id,
-            self.Endpoints.SEARCH_TICKER,
-            self.CONNECTION_VALIDATION_TICKER,
-            {
-                'apikey': self.api_key,
-                'query': self.CONNECTION_VALIDATION_TICKER,
-                'limit': 1
-            }
-        )
-
-        # @todo: logic to check if we actually got valid data
-        # @todo: throw exception for connection errors unrelated to api key
-
-        return test_data is not None
-
-    @classmethod
-    def _get_paid_account_status(
-        cls,
-    ) -> bool | None:
-        """
-        Get the account paid plan status of the FMP account.
-
-        Returns
-        -------
-        Whether the account is a paid account plan or not
-        """
-        return cls._is_paid_account_plan
-
-    @classmethod
-    def _set_paid_account_status(
-        cls,
-        *,
-        is_paid_account_plan: bool,
-    ) -> None:
-        """
-        Set the account paid plan status of the FMP account.
-
-        Parameters
-        ----------
-        is_paid_account_plan
-            Whether the account is a paid account plan or not
-        """
-        cls._is_paid_account_plan = is_paid_account_plan
-        if not cls._is_paid_account_plan:
-            msg = "Free FMP account plan limitation: fundamental data is only available for the most recent periods."
-            logging.getLogger(__name__).warning(msg)
+        return True
