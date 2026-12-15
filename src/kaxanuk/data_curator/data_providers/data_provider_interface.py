@@ -12,6 +12,7 @@ import typing
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 
 from kaxanuk.data_curator.data_blocks.base_data_block import BaseDataBlock
 from kaxanuk.data_curator.data_blocks.dividends import DividendsDataBlock
@@ -169,6 +170,7 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
 
     # Concrete helper attributes and methods:
 
+    # used only by the deprecated HTTP helpers, and removed with them
     _ssl_context = None
     _MAX_CONNECTION_RETRIES = 5
     _REQUEST_RETRY_TIME = 0.250  # seconds
@@ -184,6 +186,9 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
 
         This is a common way of structuring identifier (ticker, etc.) data web service APIs
 
+        Deprecated, append the identifier to the endpoint URL and pass it to
+        ``kaxanuk.data_curator.services.http_client.HttpClient.build_url`` instead.
+
         Parameters
         ----------
         endpoint_url
@@ -197,14 +202,16 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         -------
         The assembled URL string
         """
-        consolidated_params = (
-            f'{key}={urllib.parse.quote(str(value))}'
-            for (key, value) in params.items()
+        _warn_about_deprecated_http_helper(
+            '_build_url_with_identifier_path_and_query_params',
+            'HttpClient.build_url',
         )
-        url_suffix = '&'.join(consolidated_params)
-        identifier_encoded = urllib.parse.quote(main_identifier)
 
-        return f'{endpoint_url}/{identifier_encoded}?{url_suffix}'
+        return DataProviderInterface.__build_url_with_identifier_path_and_query_params(
+            endpoint_url,
+            main_identifier,
+            params,
+        )
 
     @staticmethod
     def _build_url_with_query_params(
@@ -216,6 +223,8 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         Build a URL with `params` as the query parameters.
 
         This is a common way of structuring identifier (ticker, etc.) data web service APIs
+
+        Deprecated, use ``kaxanuk.data_curator.services.http_client.HttpClient.build_url`` instead.
 
         Parameters
         ----------
@@ -230,13 +239,16 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         -------
         The assembled URL string
         """
-        consolidated_params = (
-            f'{key}={urllib.parse.quote(str(value))}'
-            for (key, value) in params.items()
+        _warn_about_deprecated_http_helper(
+            '_build_url_with_query_params',
+            'HttpClient.build_url',
         )
-        url_suffix = '&'.join(consolidated_params)
 
-        return f'{endpoint_url}?{url_suffix}'
+        return DataProviderInterface.__build_url_with_query_params(
+            endpoint_url,
+            main_identifier,
+            params,
+        )
 
     @staticmethod
     def _find_first_date_before_start_date(
@@ -322,18 +334,19 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         """
         Load an SSL context for HTTP requests.
 
+        Deprecated, make the requests through ``kaxanuk.data_curator.services.http_client.HttpClient`` instead,
+        which loads its own.
+
         Returns
         -------
         The loaded SSL context
         """
-        if cls._ssl_context is not None:
-            return cls._ssl_context
+        _warn_about_deprecated_http_helper(
+            '_load_ssl_context',
+            'HttpClient',
+        )
 
-        cls._ssl_context = ssl.create_default_context()
-        cls._ssl_context.check_hostname = True
-        cls._ssl_context.verify_mode = ssl.CERT_REQUIRED
-
-        return cls._ssl_context
+        return cls.__load_ssl_context()
 
     @classmethod
     def _request_data(
@@ -345,10 +358,13 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         url_builder: typing.Callable[
             [str, str, dict[str, str]],
             str
-        ] = _build_url_with_query_params
+        ] | None = None
     ) -> str | None:
         """
         Return the raw data from the webservice endpoint, with the URL assembled by `url_builder`.
+
+        Deprecated, use ``kaxanuk.data_curator.services.http_client.HttpClient.get`` instead, which also classifies
+        the failed responses into retryable and non-retryable exceptions.
 
         Parameters
         ----------
@@ -362,13 +378,23 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
             parameters to append to the url
         url_builder
             The function that will be used to assemble the final URL.
-            `cls._build_url_with_identifier_path_and_query_params` by default
+            When None, the URL is `endpoint_url` with `params` as its query parameters
 
         Returns
         -------
         The raw data from the webservice endpoint, or None on error
         """
-        url = url_builder(
+        _warn_about_deprecated_http_helper(
+            '_request_data',
+            'HttpClient.get',
+        )
+
+        url_assembler = (
+            url_builder
+            if url_builder is not None
+            else cls.__build_url_with_query_params
+        )
+        url = url_assembler(
             endpoint_url,
             main_identifier,
             params
@@ -379,11 +405,10 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
         while attempt_number < cls._MAX_CONNECTION_RETRIES:
             attempt_number += 1
             try:
-                # @todo: extract network connections to module, for unit testing etc.
                 http_request = urllib.request.Request(url)
                 with urllib.request.urlopen(
                     http_request,
-                    context=cls._load_ssl_context()
+                    context=cls.__load_ssl_context()
                 ) as http_response:
                     response = http_response.read().decode('utf-8')
 
@@ -408,7 +433,10 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
                         if len(detailed_error_message) < 1:
                             detailed_error_message = error_message
 
-                        raise DataProviderPaymentError(detailed_error_message) from error
+                        raise DataProviderPaymentError(
+                            error.code,
+                            detailed_error_message,
+                        ) from error
 
                     if (
                         error.code < http.HTTPStatus.INTERNAL_SERVER_ERROR.value # client error, so no point in retrying
@@ -444,3 +472,113 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
                     time.sleep(cls._REQUEST_RETRY_TIME)
 
         return response
+
+    @staticmethod
+    def __build_url_with_identifier_path_and_query_params(
+        endpoint_url: str,
+        main_identifier: str,
+        params: dict[str, str]
+    ) -> str:
+        """
+        Build a URL with the `main_identifier` at the end of the path and `params` as the query parameters.
+
+        Kept apart from the deprecated helper so the other deprecated helpers can use it without warning again.
+
+        Parameters
+        ----------
+        endpoint_url
+            The base URL of the endpoint
+        main_identifier
+            The security's main identifier (ticker, etc.) used by the data provider
+        params
+            The parameters that will be used as the query key-values
+
+        Returns
+        -------
+        The assembled URL string
+        """
+        consolidated_params = (
+            f'{key}={urllib.parse.quote(str(value))}'
+            for (key, value) in params.items()
+        )
+        url_suffix = '&'.join(consolidated_params)
+        identifier_encoded = urllib.parse.quote(main_identifier)
+
+        return f'{endpoint_url}/{identifier_encoded}?{url_suffix}'
+
+    @staticmethod
+    def __build_url_with_query_params(
+        endpoint_url: str,
+        main_identifier: str,   # unused, but part of the url_builder signature
+        params: dict[str, str]
+    ) -> str:
+        """
+        Build a URL with `params` as the query parameters.
+
+        Kept apart from the deprecated helper so the other deprecated helpers can use it without warning again.
+
+        Parameters
+        ----------
+        endpoint_url
+            The base URL of the endpoint
+        main_identifier
+            Ignored
+        params
+            The parameters that will be used as the query key-values
+
+        Returns
+        -------
+        The assembled URL string
+        """
+        consolidated_params = (
+            f'{key}={urllib.parse.quote(str(value))}'
+            for (key, value) in params.items()
+        )
+        url_suffix = '&'.join(consolidated_params)
+
+        return f'{endpoint_url}?{url_suffix}'
+
+    @classmethod
+    def __load_ssl_context(cls) -> ssl.SSLContext:
+        """
+        Load an SSL context for HTTP requests.
+
+        Kept apart from the deprecated helper so the other deprecated helpers can use it without warning again.
+
+        Returns
+        -------
+        The loaded SSL context
+        """
+        if cls._ssl_context is not None:
+            return cls._ssl_context
+
+        cls._ssl_context = ssl.create_default_context()
+        cls._ssl_context.check_hostname = True
+        cls._ssl_context.verify_mode = ssl.CERT_REQUIRED
+
+        return cls._ssl_context
+
+
+def _warn_about_deprecated_http_helper(
+    helper_name: str,
+    replacement_name: str,
+) -> None:
+    """
+    Warn the code calling one of the deprecated HTTP helpers of `DataProviderInterface` about its removal.
+
+    Parameters
+    ----------
+    helper_name
+        The name of the deprecated helper
+    replacement_name
+        The name of what replaces it, in the ``kaxanuk.data_curator.services.http_client`` module
+    """
+    msg = " ".join([
+        f"DataProviderInterface.{helper_name} is deprecated and will be removed in a future version,",
+        f"use kaxanuk.data_curator.services.http_client.{replacement_name} instead",
+    ])
+    warnings.warn(
+        msg,
+        DeprecationWarning,
+        stacklevel=3,   # pointing at the code that called the helper
+    )

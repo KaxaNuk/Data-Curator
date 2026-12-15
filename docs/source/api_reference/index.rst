@@ -15,6 +15,7 @@ What you’ll find here:
 - :ref:`custom_calculations` – how to write your own functions using `DataColumn`
 - :ref:`data_column` – our core column abstraction that powers all arithmetic and logical operations
 - :ref:`data_provider_toolkit` – core toolkit for data mapping, consolidation, and discrepancy handling
+- :ref:`http_client` – shared client for the data providers' web APIs, with configurable retries and error handling
 - :ref:`CLI_Documentation` – command-line entry points and utilities
 
 .. toctree::
@@ -27,4 +28,5 @@ What you’ll find here:
    custom_calcs
    data_column
    data_provider_toolkit
+   http_client
    cli

@@ -1,5 +1,7 @@
 import datetime
 
+import pytest
+
 from kaxanuk.data_curator.data_providers import DataProviderInterface
 
 
@@ -12,11 +14,15 @@ class TestPrivateBuildUrlWithIdentifierPathAndQueryParams:
             'start_date': '2020-01-01',
         }
         expected = 'https://my.site/AAPL?period=annual&start_date=2020-01-01'
-        actual = DataProviderInterface._build_url_with_identifier_path_and_query_params(
-            endpoint_url,
-            ticker,
-            query_params
-        )
+        with pytest.warns(
+            DeprecationWarning,
+            match='is deprecated and will be removed in a future version',
+        ):
+            actual = DataProviderInterface._build_url_with_identifier_path_and_query_params(
+                endpoint_url,
+                ticker,
+                query_params
+            )
 
         assert actual == expected
 

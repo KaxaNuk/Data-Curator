@@ -29,6 +29,7 @@ from kaxanuk.data_curator.exceptions import (
     ColumnBuilderCustomFunctionNotFoundError,
     ColumnBuilderUnavailableEntityFieldError,
     DataBlockRowEntityErrorGroup,
+    DataProviderApiError,
     DataProviderPaymentError,
     EntityProcessingError,
     InjectedDependencyError,
@@ -327,6 +328,8 @@ def main(
         ColumnBuilderCircularDependenciesError,
         ColumnBuilderCustomFunctionNotFoundError,
         ColumnBuilderUnavailableEntityFieldError,
+        # a provider's request that still fails after its retries, or that retrying can't fix, like a rejected key
+        DataProviderApiError,
     ) as error:
         logging.getLogger(__name__).critical(str(error))
     else:

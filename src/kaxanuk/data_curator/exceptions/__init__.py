@@ -192,38 +192,36 @@ class DataBlockRowEntityErrorGroup(DataCuratorErrorGroup):
 
 class DataProviderApiError(DataCuratorError):
     """
-    Base class for data provider API exceptions with error classification.
+    Base class for the errors of a data provider's API, classified by how they need to be handled.
 
-    Provides common attributes for API error classification and retry
-    decision-making. Any data provider can use this hierarchy to represent
-    typed API errors.
+    Errors don't subclass it directly, but one of its two subclasses, which decide whether the request that raised
+    them is worth retrying: `DataProviderRetryableError` for the errors that may not happen again, and
+    `DataProviderNonRetryableError` for the ones that would. A provider's own errors subclass whichever applies, so
+    the code retrying requests, like the `HttpClient` service, handles them without having to know them.
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP or provider-specific error code, if available.
-    message : str
-        Detailed description of the error.
-    retryable : bool
-        Whether this error type can be retried.
+    http_code
+        The HTTP or provider-specific error code, if available
+    message
+        Detailed description of the error
 
     Attributes
     ----------
-    http_code : int | None
-        The numeric error code from the API.
-    retryable : bool
-        Whether this error type is suitable for retry.
+    http_code
+        The numeric error code from the API
+    retryable
+        Whether the request that raised the error is worth retrying, set by each class
     """
+
+    retryable: typing.ClassVar[bool] = False
 
     def __init__(
         self,
         http_code: int | None,
         message: str,
-        *,
-        retryable: bool,
     ) -> None:
         self.http_code = http_code
-        self.retryable = retryable
         msg = "Data provider error"
         if http_code is not None:
             msg += f" (code {http_code})"
@@ -231,50 +229,100 @@ class DataProviderApiError(DataCuratorError):
         super().__init__(msg)
 
 
-class DataProviderAuthenticationError(DataProviderApiError):
+class DataProviderNonRetryableError(DataProviderApiError):
     """
-    Raised on authentication failures requiring token refresh.
-
-    Triggered by HTTP 401 responses or 400 responses containing
-    authentication-related error messages (e.g., ``invalid_grant``,
-    ``invalid_client``).
+    Base class for the API errors that would happen again, so the request that raised them is not retried.
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code (typically 401 or 400).
-    message : str
-        Detailed description of the authentication failure.
+    http_code
+        The HTTP or provider-specific error code, if available
+    message
+        Detailed description of the error
     """
 
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message, retryable=True)
+    retryable: typing.ClassVar[bool] = False
 
 
-class DataProviderAuthorizationError(DataProviderApiError):
+class DataProviderRetryableError(DataProviderApiError):
     """
-    Raised on authorization failures that cannot be resolved by retrying.
-
-    Triggered by HTTP 403 responses indicating the user does not have
-    permission to access the requested resource.
+    Base class for the API errors that may not happen again, so the request that raised them is worth retrying.
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code (typically 403).
-    message : str
-        Detailed description of the authorization failure.
+    http_code
+        The HTTP or provider-specific error code, if available
+    message
+        Detailed description of the error
+    retry_after
+        The seconds the provider asked to wait before retrying, if it said
+
+    Attributes
+    ----------
+    retry_after
+        The seconds the provider asked to wait before retrying, or None if it didn't say
     """
 
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message, retryable=False)
+    retryable: typing.ClassVar[bool] = True
+
+    def __init__(
+        self,
+        http_code: int | None,
+        message: str,
+        *,
+        retry_after: float | None = None,
+    ) -> None:
+        self.retry_after = retry_after
+        super().__init__(http_code, message)
 
 
-class DataProviderConnectionError(DataCuratorError):
-    pass
+class DataProviderAuthenticationError(DataProviderNonRetryableError):
+    """
+    Raised when the provider rejects the credentials, like a missing, invalid or revoked API key.
+
+    Triggered by HTTP 401 responses, or 400 responses containing authentication related error messages (e.g.,
+    ``invalid_grant``, ``invalid_client``).
+
+    Parameters
+    ----------
+    http_code
+        The HTTP error code (typically 401 or 400)
+    message
+        Detailed description of the authentication failure
+    """
 
 
-class DataProviderDataNotFoundError(DataProviderApiError):
+class DataProviderAuthorizationError(DataProviderNonRetryableError):
+    """
+    Raised when the credentials are accepted, but don't grant access to the requested resource.
+
+    Triggered by HTTP 403 responses.
+
+    Parameters
+    ----------
+    http_code
+        The HTTP error code (typically 403)
+    message
+        Detailed description of the authorization failure
+    """
+
+
+class DataProviderConnectionError(DataProviderRetryableError):
+    """
+    Raised when the provider can't be reached, or the connection fails before the whole response arrives.
+
+    Covers timeouts, DNS and TLS failures, and connections dropped by either side, which carry no HTTP code.
+
+    Parameters
+    ----------
+    http_code
+        Always None, as no HTTP response was received
+    message
+        Detailed description of the connection failure
+    """
+
+
+class DataProviderDataNotFoundError(DataProviderNonRetryableError):
     """
     Raised when requested data is not available for the given tickers.
 
@@ -302,10 +350,10 @@ class DataProviderDataNotFoundError(DataProviderApiError):
     ) -> None:
         self.tickers = tickers
         msg = message or f"No data found for tickers: {', '.join(tickers)}"
-        super().__init__(http_code=None, message=msg, retryable=False)
+        super().__init__(None, msg)
 
 
-class DataProviderDataTruncationError(DataProviderApiError):
+class DataProviderDataTruncationError(DataProviderRetryableError):
     """
     Raised when silent data truncation is detected in the API response.
 
@@ -336,10 +384,10 @@ class DataProviderDataTruncationError(DataProviderApiError):
             f"Response truncated: missing {len(missing_tickers)} tickers: "
             f"{', '.join(missing_tickers)}"
         )
-        super().__init__(http_code=None, message=msg, retryable=True)
+        super().__init__(None, msg)
 
 
-class DataProviderFatalError(DataProviderApiError):
+class DataProviderFatalError(DataProviderNonRetryableError):
     """
     Raised on fatal errors that should not be retried.
 
@@ -362,10 +410,10 @@ class DataProviderFatalError(DataProviderApiError):
 
     def __init__(self, error_code: int | None, message: str) -> None:
         self.error_code = error_code
-        super().__init__(http_code=error_code, message=message, retryable=False)
+        super().__init__(error_code, message)
 
 
-class DataProviderGatewayTimeoutError(DataProviderApiError):
+class DataProviderGatewayTimeoutError(DataProviderRetryableError):
     """
     Raised on gateway timeout errors.
 
@@ -374,14 +422,13 @@ class DataProviderGatewayTimeoutError(DataProviderApiError):
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP or provider-specific timeout error code.
-    message : str
-        Detailed description of the gateway timeout error.
+    http_code
+        The HTTP or provider-specific timeout error code
+    message
+        Detailed description of the gateway timeout error
+    retry_after
+        The seconds the provider asked to wait before retrying, if it said
     """
-
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message, retryable=True)
 
 
 class DataProviderIncorrectMappingTypeError(DataCuratorError):
@@ -432,7 +479,7 @@ class DataProviderMultiEndpointNullColumnsError(DataCuratorError):
         )
 
 
-class DataProviderOverloadError(DataProviderApiError):
+class DataProviderOverloadError(DataProviderRetryableError):
     """
     Raised when the data provider backend is overloaded.
 
@@ -441,25 +488,36 @@ class DataProviderOverloadError(DataProviderApiError):
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code.
-    message : str
-        Detailed description of the backend overload error.
+    http_code
+        The HTTP error code
+    message
+        Detailed description of the backend overload error
+    retry_after
+        The seconds the provider asked to wait before retrying, if it said
     """
-
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message, retryable=True)
 
 
 class DataProviderParsingError(DataCuratorError):
     pass
 
 
-class DataProviderPaymentError(DataProviderConnectionError):
-    pass
+class DataProviderPaymentError(DataProviderNonRetryableError):
+    """
+    Raised when the account's plan doesn't cover the request, like a premium endpoint, symbol or parameter value.
+
+    Triggered by HTTP 402 responses. The data orchestrator skips the identifier that raised it, as other identifiers
+    may still be covered.
+
+    Parameters
+    ----------
+    http_code
+        The HTTP error code (typically 402)
+    message
+        Detailed description of what the plan doesn't cover
+    """
 
 
-class DataProviderRateLimitError(DataProviderApiError):
+class DataProviderRateLimitError(DataProviderRetryableError):
     """
     Raised when the API rate limit has been exceeded.
 
@@ -468,32 +526,16 @@ class DataProviderRateLimitError(DataProviderApiError):
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code (typically 429 or 503).
-    message : str
-        Detailed description of the rate limit error.
-    retry_after : float | None
-        Suggested wait time in seconds before retrying, if provided
-        by the API response.
-
-    Attributes
-    ----------
-    retry_after : float | None
-        Suggested wait time in seconds before retrying.
+    http_code
+        The HTTP error code (typically 429 or 503)
+    message
+        Detailed description of the rate limit error
+    retry_after
+        The seconds the provider asked to wait before retrying, if it said
     """
 
-    def __init__(
-        self,
-        http_code: int | None,
-        message: str,
-        *,
-        retry_after: float | None = None,
-    ) -> None:
-        self.retry_after = retry_after
-        super().__init__(http_code=http_code, message=message, retryable=True)
 
-
-class DataProviderServerError(DataProviderApiError):
+class DataProviderServerError(DataProviderRetryableError):
     """
     Raised on generic retryable server errors.
 
@@ -502,14 +544,13 @@ class DataProviderServerError(DataProviderApiError):
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code.
-    message : str
-        Detailed description of the server error.
+    http_code
+        The HTTP error code
+    message
+        Detailed description of the server error
+    retry_after
+        The seconds the provider asked to wait before retrying, if it said
     """
-
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message, retryable=True)
 
 
 class DataProviderSessionQuotaError(DataProviderAuthenticationError):
@@ -521,14 +562,11 @@ class DataProviderSessionQuotaError(DataProviderAuthenticationError):
 
     Parameters
     ----------
-    http_code : int | None
-        The HTTP error code (typically 400).
-    message : str
-        Detailed description of the session quota error.
+    http_code
+        The HTTP error code (typically 400)
+    message
+        Detailed description of the session quota error
     """
-
-    def __init__(self, http_code: int | None, message: str) -> None:
-        super().__init__(http_code=http_code, message=message)
 
 
 class DataProviderToolkitError(DataCuratorError):
