@@ -1,10 +1,6 @@
 import datetime
-import email.message
-import io
-import json
 import logging
 import random
-import urllib.error
 
 import pyarrow
 import pytest
@@ -15,11 +11,7 @@ from kaxanuk.data_curator.data_providers.sharadar import (
     _calculate_split_fractions,
 )
 from kaxanuk.data_curator.entities import Configuration
-from kaxanuk.data_curator.exceptions import (
-    DataProviderAuthenticationError,
-    DataProviderAuthorizationError,
-    DataProviderRateLimitError,
-)
+from kaxanuk.data_curator.exceptions import DataProviderAuthorizationError
 from kaxanuk.data_curator.modules.data_column import DataColumn
 
 
@@ -57,13 +49,6 @@ class _ShufflingQueryApi:
         return ordered_records[:int(params['limit'])]
 
 
-class _DroppedConnectionResponse(io.BytesIO):
-    """A response whose connection the server drops while its body is being read."""
-
-    def read(self, *_arguments):
-        raise ConnectionResetError(10054, 'An existing connection was forcibly closed by the remote host')
-
-
 class TestFetchPages:
     def test_returns_every_row_once_where_a_page_boundary_splits_a_date(self, monkeypatch) -> None:
         """Three rows share every date, so a page of seven rows ends inside a date on most pages."""
@@ -82,52 +67,6 @@ class TestFetchPages:
         )
 
         assert result == sorted((record['ticker'], record['date']) for record in records)
-
-
-class TestPrivateRequestWithRetries:
-    def test_a_connection_dropped_while_reading_is_retried(self, monkeypatch) -> None:
-        responses = [
-            _DroppedConnectionResponse(),
-            io.BytesIO(json.dumps({'data': []}).encode('utf-8')),
-        ]
-        monkeypatch.setattr('urllib.request.urlopen', lambda *_arguments, **_options: responses.pop(0))
-        monkeypatch.setattr('time.sleep', lambda _seconds: None)
-
-        result = SharadarClient(api_key='test-api-key')._request_with_retries('stocks', 'https://example.test')
-
-        assert result == '{"data": []}'
-
-    def test_a_rejected_key_is_not_retried(self, monkeypatch) -> None:
-        attempts = []
-        rejection = urllib.error.HTTPError(
-            'https://example.test',
-            401,
-            'Unauthorized',
-            email.message.Message(),
-            io.BytesIO(b'{}'),
-        )
-
-        def reject_key(*_arguments, **_options):
-            attempts.append(1)
-
-            raise rejection
-
-        monkeypatch.setattr('urllib.request.urlopen', reject_key)
-        monkeypatch.setattr('time.sleep', lambda _seconds: None)
-
-        with pytest.raises(DataProviderAuthenticationError):
-            SharadarClient(api_key='bad-key')._request_with_retries('stocks', 'https://example.test')
-
-        assert len(attempts) == 1
-
-
-class TestPrivateCalculateRetryWaitSeconds:
-    def test_a_throttled_request_waits_for_the_announced_reset(self) -> None:
-        error = DataProviderRateLimitError(429, 'Rate limited', retry_after=300.0)
-
-        result = SharadarClient._calculate_retry_wait_seconds(1, error)
-
-        assert 300.0 <= result <= 300.0 + SharadarClient.RATE_LIMIT_JITTER_SECONDS
 
 
 class TestPrivateCalculateSplitFractions:

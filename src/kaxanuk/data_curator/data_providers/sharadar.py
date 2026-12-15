@@ -25,18 +25,13 @@ import enum
 import fractions
 import functools
 import http
-import http.client
 import itertools
 import json
 import logging
 import math
-import random
-import ssl
 import time
 import typing
-import urllib.error
 import urllib.parse
-import urllib.request
 
 import pyarrow
 import pyarrow.compute
@@ -70,9 +65,9 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderFatalError,
     DataProviderMissingKeyError,
     DataProviderMultiEndpointNullColumnsError,
+    DataProviderNonRetryableError,
     DataProviderParsingError,
-    DataProviderRateLimitError,
-    DataProviderServerError,
+    DataProviderRetryableError,
     DataProviderToolkitError,
     DataProviderToolkitNoDataError,
     IdentifierNotFoundError,
@@ -89,6 +84,11 @@ from kaxanuk.data_curator.services.data_provider_toolkit import (
     DataProviderToolkit,
     EndpointFieldMap,
     PreprocessedFieldMapping,
+)
+from kaxanuk.data_curator.services.http_client import (
+    HttpClient,
+    HttpResponse,
+    HttpRetryPolicy,
 )
 
 
@@ -149,22 +149,21 @@ class SharadarClient:
     # tables without a date column; they can't be paged reliably, so they must fit in a single page
     UNDATED_TABLES = frozenset({'tickers'})
 
-    # About four minutes in all, enough to ride out a short network outage during a long run
-    RETRY_WAIT_SECONDS: tuple[float, ...] = (5.0, 15.0, 30.0, 60.0, 120.0)
-    MAX_CONNECTION_RETRIES = len(RETRY_WAIT_SECONDS) + 1
-    MAX_RETRY_WAIT_SECONDS = RETRY_WAIT_SECONDS[-1]
     REQUEST_TIMEOUT_SECONDS = 60.0
-
     # Requests are counted per key over 15 minutes; this header says when the window resets
     RATE_LIMIT_RESET_HEADER = 'X-RateLimit-Reset'
-    MAX_RATE_LIMIT_WAIT_SECONDS = 16 * 60.0     # the window plus a minute of clock skew
-    RATE_LIMIT_BACKOFF_SECONDS = 30.0           # when no reset is announced
-    RATE_LIMIT_JITTER_SECONDS = 5.0             # keeps parallel instances from retrying all at once
+    RETRY_POLICY: typing.Final = HttpRetryPolicy(
+        # about four minutes in all, enough to ride out a short network outage during a long run
+        wait_seconds=(5.0, 15.0, 30.0, 60.0, 120.0),
+        max_wait_seconds=120.0,
+        # doubling from 30 seconds when no reset is announced
+        rate_limit_wait_seconds=(30.0, 60.0, 120.0, 240.0, 480.0),
+        max_rate_limit_wait_seconds=16 * 60.0,  # the window plus a minute of clock skew
+        jitter_seconds=5.0,
+    )
 
     # any table authenticates the key; this one is used to validate it
     VALIDATION_TABLE = 'actions'
-
-    _ssl_context = None
 
     def __init__(
         self,
@@ -174,6 +173,12 @@ class SharadarClient:
     ):
         self.api_key = api_key
         self.page_size = min(page_size, self.MAX_PAGE_SIZE)
+        self._http_client = HttpClient(
+            retry_policy=self.RETRY_POLICY,
+            error_message_reader=self._read_error_message,
+            announced_wait_reader=self._read_announced_wait_seconds,
+            timeout_seconds=self.REQUEST_TIMEOUT_SECONDS,
+        )
 
     @classmethod
     def batch_tickers(
@@ -252,10 +257,10 @@ class SharadarClient:
 
         Raises
         ------
-        DataProviderRateLimitError
-            When the request is still throttled after its retries
-        DataProviderServerError
-            When the request keeps failing after its retries
+        DataProviderRetryableError
+            When the request keeps failing after its retries, like when it's still throttled
+        DataProviderNonRetryableError
+            When the request fails in a way retrying can't fix, like a rejected key
         """
         params: dict[str, str] = {
             'api_key': self.api_key,
@@ -282,30 +287,40 @@ class SharadarClient:
         Returns
         -------
         Whether `api_key` is valid
+
+        Raises
+        ------
+        DataProviderRetryableError
+            When Sharadar can't be reached after the request's retries
         """
-        url = "".join([
+        url = HttpClient.build_url(
             f'{self.BASE_URL}/{self.VALIDATION_TABLE}',
-            f'?api_key={urllib.parse.quote(self.api_key)}',
-            # 5 years is the window Sharadar keeps a ready-made export file for, so the request is answered
-            # with a redirect to that file instead of streaming the table; any other window streams it
-            '&years=5',
-        ])
-        opener = urllib.request.build_opener(_NoRedirectHandler)
+            {
+                'api_key': self.api_key,
+                # 5 years is the window Sharadar keeps a ready-made export file for, so the request is answered
+                # with a redirect to that file instead of streaming the table; any other window streams it
+                'years': '5',
+            },
+        )
 
         try:
-            with opener.open(url, timeout=self.REQUEST_TIMEOUT_SECONDS) as response:
-                # an unredirected success would still mean the key was accepted
-                return response.status < http.HTTPStatus.BAD_REQUEST.value
+            self._http_client.get(
+                url,
+                request_label="Sharadar API key validation",
+                follow_redirects=False,
+            )
+        except DataProviderAuthenticationError:
 
-        except urllib.error.HTTPError as error:
-            # a redirect means the key was accepted; other statuses are about the subscription, not the key
+            return False
 
-            return error.code != http.HTTPStatus.UNAUTHORIZED.value
+        except DataProviderNonRetryableError:
+            # other refusals are about the subscription, not the key
 
-        except (urllib.error.URLError, TimeoutError) as error:
-            msg = f"Could not reach Sharadar to validate the API key: {error}"
+            return True
 
-            raise DataProviderServerError(None, msg) from error
+        # a redirect means the key was accepted, as would an unredirected success
+
+        return True
 
     def _fetch_paginated(
         self,
@@ -455,298 +470,45 @@ class SharadarClient:
 
         Raises
         ------
+        DataProviderApiError
+            The subclass the request failed with, or a `DataProviderFatalError` for an error inside the envelope
         DataProviderParsingError
             When the response is not the documented JSON envelope
         """
-        url = self._build_url(table, params)
-        raw_response = self._request_with_retries(table, url)
+        response = self._http_client.get(
+            self._build_url(table, params),
+            request_label=f"Sharadar table {table}",
+        )
 
         try:
-            response = json.loads(raw_response)
+            envelope = json.loads(response.text)
         except json.JSONDecodeError as error:
             msg = f"Sharadar table {table} returned a response that is not valid JSON: {error}"
 
             raise DataProviderParsingError(msg) from error
 
-        if not isinstance(response, dict):
+        if not isinstance(envelope, dict):
             msg = f"Sharadar table {table} returned a JSON response that is not an envelope object"
 
             raise DataProviderParsingError(msg)
 
-        if 'error' in response:
+        if 'error' in envelope:
             # a 200 response can still carry an error
-            self._raise_for_error_payload(table, None, response)
+            error_details = self._format_error_payload(envelope)
+            msg = " ".join([
+                f"Sharadar table {table}:",
+                error_details if error_details is not None else "no details returned",
+            ])
 
-        data = response.get('data')
+            raise DataProviderFatalError(None, msg)
+
+        data = envelope.get('data')
         if not isinstance(data, list):
             msg = f"Sharadar table {table} returned an envelope without a 'data' list"
 
             raise DataProviderParsingError(msg)
 
         return data
-
-    def _request_with_retries(
-        self,
-        table: str,
-        url: str,
-    ) -> str:
-        """
-        Perform a request, retrying transient errors.
-
-        Parameters
-        ----------
-        table
-            The name of the Sharadar table, for error reporting
-        url
-            The fully assembled request URL
-
-        Returns
-        -------
-        The raw response body
-
-        Raises
-        ------
-        DataProviderRateLimitError
-            When the request is still rate limited after the retries
-        DataProviderServerError
-            When the request keeps failing after the retries
-        """
-        last_error: Exception | None = None
-
-        for attempt_number in range(1, self.MAX_CONNECTION_RETRIES + 1):
-            try:
-                request = urllib.request.Request(url)   # noqa: S310    URL is always built from BASE_URL
-                with urllib.request.urlopen(    # noqa: S310
-                    request,
-                    context=self._load_ssl_context(),
-                    timeout=self.REQUEST_TIMEOUT_SECONDS,
-                ) as response:
-
-                    return response.read().decode('utf-8')
-
-            except urllib.error.HTTPError as error:
-                try:
-                    self._raise_for_http_error(table, error)    # non-retryable errors leave through here
-                except DataProviderRateLimitError as rate_limit_error:
-                    last_error = rate_limit_error   # a large run is bound to hit it, so it is waited out
-                else:
-                    last_error = error
-            except (
-                http.client.HTTPException,
-                OSError,
-            ) as error:
-                # OSError also covers resets and SSL errors raised while reading the body, not only on connect
-                last_error = error
-
-            if attempt_number < self.MAX_CONNECTION_RETRIES:
-                wait_seconds = self._calculate_retry_wait_seconds(attempt_number, last_error)
-                msg = (
-                    f"Sharadar table {table} request failed ({last_error}),"
-                    f" retrying in {wait_seconds:.1f}s (attempt {attempt_number}/{self.MAX_CONNECTION_RETRIES})"
-                )
-                logging.getLogger(__name__).warning(msg)
-                time.sleep(wait_seconds)
-
-        if isinstance(last_error, DataProviderRateLimitError):
-
-            raise last_error    # kept as is, so throttling can be told apart from an unreachable provider
-
-        msg = f"Sharadar table {table} request failed after {self.MAX_CONNECTION_RETRIES} attempts: {last_error}"
-
-        raise DataProviderServerError(None, msg)
-
-    @classmethod
-    def _calculate_retry_wait_seconds(
-        cls,
-        attempt_number: int,
-        error: Exception | None,
-    ) -> float:
-        """
-        Return how long to wait before the next retry.
-
-        A throttled request waits until the rate limit window resets; other errors follow `RETRY_WAIT_SECONDS`.
-
-        Parameters
-        ----------
-        attempt_number
-            The number of the attempt that just failed, starting at 1
-        error
-            The error that attempt raised
-
-        Returns
-        -------
-        The number of seconds to wait
-        """
-        if isinstance(error, DataProviderRateLimitError):
-            wait_seconds = (
-                error.retry_after
-                if error.retry_after is not None
-                else cls.RATE_LIMIT_BACKOFF_SECONDS * (2 ** (attempt_number - 1))
-            )
-            jitter_seconds = random.uniform(0, cls.RATE_LIMIT_JITTER_SECONDS)     # noqa: S311  not cryptographic
-
-            return min(wait_seconds, cls.MAX_RATE_LIMIT_WAIT_SECONDS) + jitter_seconds
-
-        if (
-            isinstance(error, urllib.error.HTTPError)
-            and (retry_after := error.headers.get('Retry-After')) is not None
-        ):
-            try:
-
-                return min(float(retry_after), cls.MAX_RETRY_WAIT_SECONDS)
-            except ValueError:
-                pass    # the header may hold a date instead, which isn't parsed
-
-        return cls.RETRY_WAIT_SECONDS[min(attempt_number, len(cls.RETRY_WAIT_SECONDS)) - 1]
-
-    @classmethod
-    def _raise_for_http_error(
-        cls,
-        table: str,
-        error: urllib.error.HTTPError,
-    ) -> None:
-        """
-        Translate an HTTP error into its data provider exception, or return to let it be retried.
-
-        Parameters
-        ----------
-        table
-            The name of the Sharadar table, for error reporting
-        error
-            The raised HTTP error
-
-        Raises
-        ------
-        DataProviderApiError
-            One of its non-retryable subclasses, when the error is final
-        """
-        try:
-            payload = json.loads(error.read().decode('utf-8'))
-        except (ValueError, OSError):
-            payload = {}
-
-        if error.code == http.HTTPStatus.TOO_MANY_REQUESTS.value:
-            raise DataProviderRateLimitError(   # retryable, but raised so the caller waits for the reset
-                error.code,
-                cls._build_error_message(table, payload, error),
-                retry_after=cls._calculate_rate_limit_wait_seconds(error.headers),
-            )
-
-        if error.code >= http.HTTPStatus.INTERNAL_SERVER_ERROR.value:
-
-            return  # transient, let the caller retry
-
-        cls._raise_for_error_payload(table, error.code, payload, error)
-
-    @classmethod
-    def _calculate_rate_limit_wait_seconds(
-        cls,
-        headers: typing.Mapping[str, str],
-    ) -> float | None:
-        """
-        Return how long a throttled response asks to wait: ``Retry-After`` if given, else until the reset.
-
-        Parameters
-        ----------
-        headers
-            The headers of the throttled response
-
-        Returns
-        -------
-        The number of seconds to wait, or None when the response doesn't say
-        """
-        retry_after = headers.get('Retry-After')
-        if (
-            retry_after is not None
-            and retry_after.isdigit()
-        ):
-
-            return float(retry_after)
-
-        reset_timestamp = headers.get(cls.RATE_LIMIT_RESET_HEADER)
-        if (
-            reset_timestamp is not None
-            and reset_timestamp.isdigit()
-        ):
-
-            return max(float(reset_timestamp) - time.time(), 0.0)
-
-        return None
-
-    @classmethod
-    def _raise_for_error_payload(
-        cls,
-        table: str,
-        status_code: int | None,
-        payload: dict[str, typing.Any],
-        error: urllib.error.HTTPError | None = None,
-    ) -> None:
-        """
-        Raise the exception matching an error payload.
-
-        Parameters
-        ----------
-        table
-            The name of the Sharadar table, for error reporting
-        status_code
-            The HTTP status code, if the error was signalled by one
-        payload
-            The decoded JSON error body
-        error
-            The raised HTTP error, if any
-
-        Raises
-        ------
-        DataProviderAuthenticationError
-            When the API key is missing or rejected
-        DataProviderAuthorizationError
-            When the key doesn't grant access to the requested data
-        DataProviderFatalError
-            When the request is malformed, which means a bug in this client
-        """
-        message = cls._build_error_message(table, payload, error)
-
-        if status_code == http.HTTPStatus.UNAUTHORIZED.value:
-
-            raise DataProviderAuthenticationError(status_code, message)
-
-        if status_code == http.HTTPStatus.FORBIDDEN.value:
-
-            raise DataProviderAuthorizationError(status_code, message)
-
-        raise DataProviderFatalError(status_code, message)
-
-    @staticmethod
-    def _build_error_message(
-        table: str,
-        payload: dict[str, typing.Any],
-        error: urllib.error.HTTPError | None = None,
-    ) -> str:
-        """
-        Assemble a readable message from a Sharadar error payload.
-
-        Parameters
-        ----------
-        table
-            The name of the Sharadar table
-        payload
-            The decoded JSON error body
-        error
-            The raised HTTP error, if any
-
-        Returns
-        -------
-        The assembled message
-        """
-        details = " ".join(
-            str(payload[key])
-            for key in ('error', 'description')
-            if key in payload
-        ).strip()
-        if len(details) < 1:
-            details = str(error) if error is not None else "no details returned"
-
-        return f"Sharadar table {table}: {details}"
 
     @classmethod
     def _build_url(
@@ -768,28 +530,110 @@ class SharadarClient:
         -------
         The assembled URL
         """
-        query = '&'.join(
-            f'{key}={urllib.parse.quote(str(value), safe=",")}'
-            for (key, value) in params.items()
+        return HttpClient.build_url(
+            f'{cls.BASE_URL}/{urllib.parse.quote(table)}',
+            params,
+            safe_characters=',',    # the ticker parameter is a comma-separated list
         )
 
-        return f'{cls.BASE_URL}/{urllib.parse.quote(table)}?{query}'
-
-    @classmethod
-    def _load_ssl_context(cls) -> ssl.SSLContext:
+    @staticmethod
+    def _format_error_payload(
+        payload: dict[str, typing.Any],
+    ) -> str | None:
         """
-        Load the SSL context used for every request.
+        Assemble a readable message from the ``error`` and ``description`` of a Sharadar error payload.
+
+        Parameters
+        ----------
+        payload
+            The decoded JSON error body
 
         Returns
         -------
-        The loaded SSL context
+        The assembled message, or None when the payload holds neither
         """
-        if cls._ssl_context is None:
-            cls._ssl_context = ssl.create_default_context()
-            cls._ssl_context.check_hostname = True
-            cls._ssl_context.verify_mode = ssl.CERT_REQUIRED
+        details = " ".join(
+            str(payload[key])
+            for key in ('error', 'description')
+            if key in payload
+        ).strip()
 
-        return cls._ssl_context
+        return (
+            details
+            if len(details) > 0
+            else None
+        )
+
+    @classmethod
+    def _read_announced_wait_seconds(
+        cls,
+        response: HttpResponse,
+    ) -> float | None:
+        """
+        Return how long a failed response asks to wait: ``Retry-After`` if given, else until a rate limit resets.
+
+        Parameters
+        ----------
+        response
+            The failed response
+
+        Returns
+        -------
+        The number of seconds to wait, or None when the response doesn't say
+        """
+        retry_after = HttpClient.read_retry_after_header(response)
+        if (
+            retry_after is not None
+            or response.status != http.HTTPStatus.TOO_MANY_REQUESTS
+        ):
+
+            return retry_after
+
+        reset_timestamp = response.headers.get(cls.RATE_LIMIT_RESET_HEADER)
+        if (
+            reset_timestamp is None
+            or not reset_timestamp.isdigit()
+        ):
+
+            return None
+
+        return max(
+            float(reset_timestamp) - time.time(),
+            0.0,
+        )
+
+    @classmethod
+    def _read_error_message(
+        cls,
+        response: HttpResponse,
+    ) -> str:
+        """
+        Return the error message of a failed response, from its JSON error payload if it has one.
+
+        Parameters
+        ----------
+        response
+            The failed response
+
+        Returns
+        -------
+        The payload's error and description, or the body's text otherwise
+        """
+        try:
+            payload = json.loads(response.text)
+        except json.JSONDecodeError:
+            payload = None
+
+        error_details = (
+            cls._format_error_payload(payload)
+            if isinstance(payload, dict)
+            else None
+        )
+        if error_details is None:
+
+            return HttpClient.read_error_body_text(response)
+
+        return error_details
 
 
 def _extract_fiscal_period(column: DataColumn) -> DataColumn:
@@ -912,18 +756,6 @@ def _calculate_split_fractions(column: DataColumn) -> list[tuple[float | None, f
         )
 
     return fractions_found
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """
-    Redirect handler that surfaces a redirect as an error instead of following it.
-
-    The export URL redirects a valid key to a download of hundreds of megabytes, when only the status matters.
-    """
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl) -> None:    # noqa: ANN001
-
-        return None
 
 
 class SharadarIdentifierUnavailableError(IdentifierNotFoundError):
@@ -2003,8 +1835,7 @@ class Sharadar(
             )
         except (
             DataProviderAuthorizationError,
-            DataProviderRateLimitError,
-            DataProviderServerError,
+            DataProviderRetryableError,
         ) as error:
             # A rejected key would fail every batch alike, so it still stops the run. A denied table is about what
             # the subscription covers, like funds on a stocks-only plan, so it costs only the identifiers needing it.
