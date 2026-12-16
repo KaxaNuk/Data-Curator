@@ -439,46 +439,6 @@ class DataProviderMissingKeyError(DataCuratorError):
     pass
 
 
-class DataProviderMultiEndpointCommonDataDiscrepancyError(DataCuratorError):
-    def __init__(
-        self,
-        discrepant_columns: set[str],
-        discrepancies_table: pyarrow.Table,
-        key_column_names: list[str],
-    ):
-        self.discrepant_columns = discrepant_columns
-        self.discrepancies_table = discrepancies_table
-        self.key_column_names = key_column_names
-        super().__init__(
-            "Discrepancies found between common columns across multiple endpoints."
-        )
-
-
-class DataProviderMultiEndpointCommonDataOrderError(DataCuratorError):
-    pass
-
-
-class DataProviderMultiEndpointNullColumnsError(DataCuratorError):
-    """
-    The data provider returned one or more columns whose every value is null.
-
-    Parameters
-    ----------
-    null_type_columns
-        Mapping from endpoint identifier to the list of all-null column
-        names that endpoint returned.
-    """
-
-    def __init__(
-        self,
-        null_type_columns: dict[str, list[str]],
-    ):
-        self.null_type_columns = null_type_columns
-        super().__init__(
-            f"Endpoints returned all-null columns: {null_type_columns}"
-        )
-
-
 class DataProviderOverloadError(DataProviderRetryableError):
     """
     Raised when the data provider backend is overloaded.
@@ -570,22 +530,67 @@ class DataProviderSessionQuotaError(DataProviderAuthenticationError):
 
 
 class DataProviderToolkitError(DataCuratorError):
-    pass
+    """
+    Base class for the errors raised by the data provider toolkit, classified by how they need to be handled.
+
+    Errors don't subclass it directly, but one of its subclasses, which decide who has to handle them:
+    `DataProviderToolkitArgumentError` and `DataProviderToolkitRuntimeError` for the bugs of the toolkit or of the
+    data provider calling it, which aren't handled but fixed, `DataProviderToolkitNoDataError` for a data provider
+    returning no data, and `DataProviderToolkitDataError` for the data a data provider returned that can't be
+    processed as returned.
+    """
 
 
 class DataProviderToolkitArgumentError(DataProviderToolkitError):
-    pass
+    """
+    Raised when the toolkit is called with arguments it can't work with, which is a bug of its caller.
+    """
 
 
-class DataProviderToolkitNoDataError(DataProviderToolkitError):
-    pass
+class DataProviderToolkitDataError(DataProviderToolkitError):
+    """
+    Base class for the errors caused by the data a data provider returned, which can't be processed as returned.
+
+    The data provider handles them by omitting the data, or skipping the identifier whose data can't be omitted, as
+    they say nothing about the other identifiers' data.
+    """
 
 
-class DataProviderToolkitRuntimeError(DataProviderToolkitError):
-    pass
+class DataProviderMultiEndpointCommonDataDiscrepancyError(DataProviderToolkitDataError):
+    """
+    Raised when the endpoints returned different values in the columns they have in common, for the same rows.
+
+    Parameters
+    ----------
+    discrepant_columns
+        The names of the columns with different values
+    discrepancies_table
+        The rows with different values, with each endpoint's values
+    key_column_names
+        The names of the primary key columns of the rows
+    """
+
+    def __init__(
+        self,
+        discrepant_columns: set[str],
+        discrepancies_table: pyarrow.Table,
+        key_column_names: list[str],
+    ):
+        self.discrepant_columns = discrepant_columns
+        self.discrepancies_table = discrepancies_table
+        self.key_column_names = key_column_names
+        super().__init__(
+            "Discrepancies found between common columns across multiple endpoints."
+        )
 
 
-class DataProviderMultiEndpointDuplicateKeysError(DataProviderToolkitRuntimeError):
+class DataProviderMultiEndpointCommonDataOrderError(DataProviderToolkitDataError):
+    """
+    Raised when the endpoints returned the rows of the same primary keys in orders that contradict each other.
+    """
+
+
+class DataProviderMultiEndpointDuplicateKeysError(DataProviderToolkitDataError):
     """
     A data provider endpoint returned multiple rows sharing the same primary key.
 
@@ -608,6 +613,47 @@ class DataProviderMultiEndpointDuplicateKeysError(DataProviderToolkitRuntimeErro
         super().__init__(
             "Primary key merge table contains duplicate rows."
         )
+
+
+class DataProviderMultiEndpointNullColumnsError(DataProviderToolkitDataError):
+    """
+    The data provider returned one or more columns whose every value is null.
+
+    Parameters
+    ----------
+    null_type_columns
+        Mapping from endpoint identifier to the list of all-null column
+        names that endpoint returned.
+    """
+
+    def __init__(
+        self,
+        null_type_columns: dict[str, list[str]],
+    ):
+        self.null_type_columns = null_type_columns
+        super().__init__(
+            f"Endpoints returned all-null columns: {null_type_columns}"
+        )
+
+
+class DataProviderToolkitDataConversionError(DataProviderToolkitDataError):
+    """
+    A data provider's response holds a value the toolkit can't convert to its column's type, like a date that isn't
+    one, or a number given as text in some of its records.
+    """
+
+
+class DataProviderToolkitNoDataError(DataProviderToolkitError):
+    """
+    Raised when every endpoint table to process is empty, as the data provider returned no data.
+    """
+
+
+class DataProviderToolkitRuntimeError(DataProviderToolkitError):
+    """
+    Raised when the toolkit fails at processing data it should be able to, which is a bug of the toolkit or of the
+    data provider calling it.
+    """
 
 
 class DataProviderTooManyTickersError(ApiEndpointError):
@@ -695,8 +741,29 @@ class FundamentalDataUnsortedRowDatesError(DataCuratorError):
         super().__init__(msg)
 
 
-class IdentifierNotFoundError(DataCuratorError):
-    pass
+class IdentifierDataRetrievalError(DataCuratorError):
+    """
+    Base class for the errors of a data provider that couldn't retrieve an identifier's data.
+
+    The data orchestrator skips the identifier's output and carries on with the run, as the error says nothing about
+    the other identifiers' data. A data provider's own reasons subclass it, so the orchestrator handles them without
+    having to know them.
+    """
+
+
+class IdentifierNotFoundError(IdentifierDataRetrievalError):
+    """
+    Raised when the data provider has no data for the identifier, like for a symbol no company is listed under.
+    """
+
+
+class IdentifierUnprocessableDataError(IdentifierDataRetrievalError):
+    """
+    Raised when the data a data provider returned for an identifier can't be processed, and can't be omitted either.
+
+    Data providers raise it from the error their data caused, for the data they can't just omit, like the market data
+    every output is synced to.
+    """
 
 
 class InjectedDependencyError(DataCuratorError):

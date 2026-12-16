@@ -1,0 +1,904 @@
+"""
+Integration tests for the Financial Modeling Prep data provider with the problems found in the web service's data.
+
+Each edge case of the `financial_modeling_prep_mock` fixture module is recorded from a real company whose data shows
+the problem, or derived from one when no real company's data was found with it, anonymized under a symbol of its
+own, and answered for the paid plan's API key along with its happy path session.
+
+The tests of the problems the provider handles check how it handles them. The tests of the problems it doesn't handle
+yet pin what it currently does with them, so the change is noticed when they get handled, and say so in a comment.
+"""
+
+import dataclasses
+import datetime
+import decimal
+import logging
+
+import pytest
+
+from kaxanuk.data_curator.data_blocks.dividends import DividendsDataBlock
+from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
+from kaxanuk.data_curator.data_blocks.market_daily import MarketDailyDataBlock
+from kaxanuk.data_curator.data_blocks.splits import SplitsDataBlock
+from kaxanuk.data_curator.exceptions import (
+    DataBlockEntityMissingValueError,
+    EntityProcessingError,
+    IdentifierNotFoundError,
+    IdentifierUnprocessableDataError,
+)
+from .fixtures import financial_modeling_prep_mock
+from .fixtures.financial_modeling_prep_mock import (
+    ALL_NULL_FIELD,
+    ANNUAL_CONFIGURATION,
+    DISCREPANT_FILINGS,
+    DUPLICATE_EX_DIVIDEND_DATES,
+    DUPLICATE_FILINGS,
+    DUPLICATE_MARKET_DATES,
+    DUPLICATE_SPLIT_DATES,
+    EARLY_FILING_DATES,
+    EMPTY_DIVIDEND_DATES,
+    EMPTY_EX_DIVIDEND_DATE,
+    EMPTY_FILING_DATE,
+    EMPTY_INCOME_STATEMENTS,
+    EMPTY_MARKET_DATE,
+    EMPTY_SPLIT_DATE,
+    FREQUENCY_CHANGE,
+    HALF_YEARLY_REPORTS,
+    INCONSISTENT_ADJUSTED_DIVIDENDS,
+    IRREGULAR_FILINGS,
+    LATE_DECLARED_DIVIDENDS,
+    MISSING_CASH_FLOW_STATEMENTS,
+    MISSING_INCOME_STATEMENTS,
+    MIXED_TYPE_DIVIDENDS,
+    NEW_COMPANY_NULL_FILING_DATES,
+    NULL_FILING_DATE,
+    PAID_PLAN_API_KEY,
+    PLACEHOLDER_FILING_DATES,
+    QUARTERLY_CONFIGURATION,
+    UNKNOWN_SYMBOL,
+)
+
+
+@pytest.fixture
+def provider() -> financial_modeling_prep_mock.FinancialModelingPrep:
+    """
+    Create a new mocked provider with the paid plan's API key, answered from the paid plan's sessions.
+    """
+    return financial_modeling_prep_mock.FinancialModelingPrep(api_key=PAID_PLAN_API_KEY)
+
+
+def find_logged_messages(
+    caplog: pytest.LogCaptureFixture,
+    level: int,
+    text: str,
+) -> list[str]:
+    """
+    Find the messages logged at a level that contain a text.
+
+    Parameters
+    ----------
+    caplog
+        The fixture that captured the logs
+    level
+        The level of the messages
+    text
+        The text the messages contain
+
+    Returns
+    -------
+    The messages found, in the order logged
+    """
+    return [
+        log_record.getMessage()
+        for log_record in caplog.records
+        if log_record.levelno == level
+        and text in log_record.getMessage()
+    ]
+
+
+class TestGetDividendData:
+    def test_duplicate_ex_dividend_dates_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=DUPLICATE_EX_DIVIDEND_DATES.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_duplicate_ex_dividend_dates_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=DUPLICATE_EX_DIVIDEND_DATES.symbol,
+                data_block=DividendsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'duplicate ex-dividend dates',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_empty_optional_dates_are_none(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=EMPTY_DIVIDEND_DATES.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        dividend_row = result.rows['2023-06-30']
+        optional_dates = (
+            dividend_row.declaration_date,
+            dividend_row.record_date,
+            dividend_row.payment_date,
+        )
+
+        assert optional_dates == (None, None, None)
+
+    def test_empty_ex_dividend_date_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=EMPTY_EX_DIVIDEND_DATE.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_empty_ex_dividend_date_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=EMPTY_EX_DIVIDEND_DATE.symbol,
+                data_block=DividendsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            "can't be processed",
+        )
+
+        assert len(error_messages) == 1
+
+    def test_inconsistently_adjusted_dividends_are_kept_as_given(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # pins the current behaviour: the provider doesn't detect a split-adjusted dividend whose ratio to its
+        # dividend changes with no split between them yet
+        result = provider.get_data_block_data(
+            main_identifier=INCONSISTENT_ADJUSTED_DIVIDENDS.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        dividends_by_date = {
+            ex_dividend_date: (
+                dividend_row.dividend,
+                dividend_row.dividend_split_adjusted,
+            )
+            for (ex_dividend_date, dividend_row) in result.rows.items()
+            if ex_dividend_date in {
+                '2020-06-17',
+                '2020-09-18',
+                '2020-12-18',
+            }
+        }
+        expected_dividends_by_date = {
+            '2020-06-17': (
+                decimal.Decimal('0.76'),
+                decimal.Decimal('0.76'),
+            ),
+            '2020-09-18': (
+                decimal.Decimal('0.56'),
+                decimal.Decimal('0.48'),
+            ),
+            '2020-12-18': (
+                decimal.Decimal('0.56'),
+                decimal.Decimal('0.56'),
+            ),
+        }
+
+        assert dividends_by_date == expected_dividends_by_date
+
+    def test_late_declared_dividend_is_kept_as_given(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # pins the current behaviour: the provider doesn't detect a dividend declared after its ex-dividend date yet
+        result = provider.get_data_block_data(
+            main_identifier=LATE_DECLARED_DIVIDENDS.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        expected_declaration_date = datetime.date(2021, 3, 2)
+
+        assert result.rows['2021-03-01'].declaration_date == expected_declaration_date
+
+    def test_mixed_type_dividends_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=MIXED_TYPE_DIVIDENDS.symbol,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_mixed_type_dividends_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=MIXED_TYPE_DIVIDENDS.symbol,
+                data_block=DividendsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            "can't be processed",
+        )
+
+        assert len(error_messages) == 1
+
+    def test_unknown_symbol_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=UNKNOWN_SYMBOL,
+            data_block=DividendsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_unknown_symbol_is_logged_as_warning(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=UNKNOWN_SYMBOL,
+                data_block=DividendsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        warning_messages = find_logged_messages(
+            caplog,
+            logging.WARNING,
+            'returned no data',
+        )
+
+        assert len(warning_messages) == 1
+
+
+class TestGetFundamentalData:
+    def test_all_null_field_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=ALL_NULL_FIELD.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_all_null_field_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=ALL_NULL_FIELD.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'treasuryStock',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_discrepant_filing_is_omitted(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=DISCREPANT_FILINGS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        expected_row_keys = [
+            '2025-08-21',
+            '2025-11-14',
+            '2026-03-31',
+            '2026-05-15',
+            '2026-08-14',
+            '2026-11-16',
+        ]
+
+        assert list(result.rows) == expected_row_keys
+
+    def test_discrepant_filing_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=DISCREPANT_FILINGS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2025-08-08|2025-03-31',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_duplicate_filings_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=DUPLICATE_FILINGS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_duplicate_filings_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=DUPLICATE_FILINGS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2025-02-25|2024-12-31',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_early_filing_date_is_kept_as_given(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # pins the current behaviour: the provider doesn't detect a filing dated before the end of its period yet
+        result = provider.get_data_block_data(
+            main_identifier=EARLY_FILING_DATES.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=ANNUAL_CONFIGURATION,
+        )
+        expected_period_end_date = datetime.date(2011, 1, 31)
+
+        assert result.rows['2010-11-23'].period_end_date == expected_period_end_date
+
+    def test_empty_filing_date_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=EMPTY_FILING_DATE.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_empty_filing_date_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=EMPTY_FILING_DATE.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            "can't be processed",
+        )
+
+        assert len(error_messages) == 1
+
+    def test_empty_income_statements_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=EMPTY_INCOME_STATEMENTS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_empty_income_statements_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=EMPTY_INCOME_STATEMENTS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'no corresponding income statement',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_frequency_change_keeps_only_latest_frequency_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=FREQUENCY_CHANGE.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        expected_row_keys = [
+            '2025-12-31',
+            '2026-06-30',
+        ]
+
+        assert list(result.rows) == expected_row_keys
+
+    def test_frequency_change_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=FREQUENCY_CHANGE.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'changed its reporting frequency',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_half_yearly_reports_are_kept(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=HALF_YEARLY_REPORTS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        expected_row_count = 10
+
+        assert len(result.rows) == expected_row_count
+
+    def test_half_yearly_reports_are_logged_as_warning(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=HALF_YEARLY_REPORTS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        warning_messages = find_logged_messages(
+            caplog,
+            logging.WARNING,
+            'span 6 months each',
+        )
+
+        assert len(warning_messages) == 1
+
+    def test_irregular_annual_filing_is_omitted(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=IRREGULAR_FILINGS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=ANNUAL_CONFIGURATION,
+        )
+        expected_row_keys = [
+            '2018-06-30',
+            '2019-12-19',
+        ]
+
+        assert list(result.rows) == expected_row_keys
+
+    def test_irregular_quarterly_filings_are_omitted(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=IRREGULAR_FILINGS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        period_end_dates = [
+            fundamental_row.period_end_date
+            for fundamental_row in result.rows.values()
+        ]
+        omitted_period_end_dates = {
+            datetime.date(2017, 6, 30),
+            datetime.date(2018, 9, 30),
+            datetime.date(2018, 12, 31),
+            datetime.date(2019, 3, 31),
+        }
+
+        assert omitted_period_end_dates.isdisjoint(period_end_dates)
+
+    def test_irregular_filings_are_logged_as_warning(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=IRREGULAR_FILINGS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        warning_messages = find_logged_messages(
+            caplog,
+            logging.WARNING,
+            'irregular',
+        )
+
+        assert len(warning_messages) == 1
+
+    def test_missing_cash_flow_statement_rows_are_kept(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=MISSING_CASH_FLOW_STATEMENTS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=ANNUAL_CONFIGURATION,
+        )
+        expected_row_keys = [
+            '1985-12-31',
+            '1986-12-31',
+            '1987-12-31',
+            '1988-12-31',
+            '1989-12-31',
+            '1990-12-31',
+        ]
+
+        assert list(result.rows) == expected_row_keys
+
+    def test_missing_cash_flow_statement_holds_income_statement_shared_values(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # pins the current behaviour: the fields a cash flow statement shares with its income statement are filled
+        # from the income statement, so a period without a cash flow statement gets one holding only those
+        result = provider.get_data_block_data(
+            main_identifier=MISSING_CASH_FLOW_STATEMENTS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=ANNUAL_CONFIGURATION,
+        )
+        cash_flow = result.rows['1986-12-31'].cash_flow
+        filled_field_names = {
+            field.name
+            for field in dataclasses.fields(cash_flow)
+            if getattr(cash_flow, field.name) is not None
+        }
+        expected_filled_field_names = {
+            'depreciation_and_amortization',
+            'net_income',
+        }
+
+        assert filled_field_names == expected_filled_field_names
+
+    def test_missing_income_statement_balance_sheets_are_omitted(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=MISSING_INCOME_STATEMENTS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        row_keys_without_balance_sheet = [
+            filing_date
+            for (filing_date, fundamental_row) in result.rows.items()
+            if fundamental_row.balance_sheet is None
+        ]
+        expected_row_keys_without_balance_sheet = [
+            '2011-05-13',
+            '2011-08-12',
+            '2011-11-14',
+            '2012-02-29',
+        ]
+
+        assert row_keys_without_balance_sheet == expected_row_keys_without_balance_sheet
+
+    def test_missing_income_statements_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=MISSING_INCOME_STATEMENTS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2011-05-13|2011-04-03',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_new_company_null_annual_filing_dates_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=NEW_COMPANY_NULL_FILING_DATES.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=ANNUAL_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_new_company_null_quarterly_filing_date_raises_entity_processing_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(
+            EntityProcessingError,
+            match='unordered or duplicate dates',
+        ):
+            provider.get_data_block_data(
+                main_identifier=NEW_COMPANY_NULL_FILING_DATES.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+    def test_null_filing_date_raises_entity_processing_error_from_missing_value(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(EntityProcessingError) as exception_info:
+            provider.get_data_block_data(
+                main_identifier=NULL_FILING_DATE.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+        assert isinstance(
+            exception_info.value.__cause__,
+            DataBlockEntityMissingValueError,
+        )
+
+    def test_placeholder_filing_dates_are_kept_as_given(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # pins the current behaviour: the provider doesn't detect a filing date that's only the end of its period yet
+        result = provider.get_data_block_data(
+            main_identifier=PLACEHOLDER_FILING_DATES.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        row_keys_not_at_period_end = [
+            filing_date
+            for (filing_date, fundamental_row) in result.rows.items()
+            if filing_date != fundamental_row.period_end_date.isoformat()
+        ]
+
+        assert row_keys_not_at_period_end == []
+
+    def test_unknown_symbol_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=UNKNOWN_SYMBOL,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_unknown_symbol_is_logged_as_warning(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=UNKNOWN_SYMBOL,
+                data_block=FundamentalsDataBlock,
+                configuration=ANNUAL_CONFIGURATION,
+            )
+        warning_messages = find_logged_messages(
+            caplog,
+            logging.WARNING,
+            'returned no data',
+        )
+
+        assert len(warning_messages) == 1
+
+
+class TestGetMarketData:
+    def test_duplicate_dates_raise_unprocessable_data_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(IdentifierUnprocessableDataError):
+            provider.get_data_block_data(
+                main_identifier=DUPLICATE_MARKET_DATES.symbol,
+                data_block=MarketDailyDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+    def test_empty_date_raises_unprocessable_data_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(IdentifierUnprocessableDataError):
+            provider.get_data_block_data(
+                main_identifier=EMPTY_MARKET_DATE.symbol,
+                data_block=MarketDailyDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+    def test_unknown_symbol_raises_identifier_not_found(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(IdentifierNotFoundError):
+            provider.get_data_block_data(
+                main_identifier=UNKNOWN_SYMBOL,
+                data_block=MarketDailyDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+
+class TestGetSplitData:
+    def test_duplicate_split_dates_return_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=DUPLICATE_SPLIT_DATES.symbol,
+            data_block=SplitsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_duplicate_split_dates_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=DUPLICATE_SPLIT_DATES.symbol,
+                data_block=SplitsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'duplicate split dates',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_empty_split_date_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=EMPTY_SPLIT_DATE.symbol,
+            data_block=SplitsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_empty_split_date_is_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=EMPTY_SPLIT_DATE.symbol,
+                data_block=SplitsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            "can't be processed",
+        )
+
+        assert len(error_messages) == 1
+
+    def test_unknown_symbol_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=UNKNOWN_SYMBOL,
+            data_block=SplitsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_unknown_symbol_is_logged_as_warning(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=UNKNOWN_SYMBOL,
+                data_block=SplitsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        warning_messages = find_logged_messages(
+            caplog,
+            logging.WARNING,
+            'returned no data',
+        )
+
+        assert len(warning_messages) == 1

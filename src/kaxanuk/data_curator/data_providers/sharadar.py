@@ -68,8 +68,9 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderNonRetryableError,
     DataProviderParsingError,
     DataProviderRetryableError,
-    DataProviderToolkitError,
+    DataProviderToolkitDataConversionError,
     DataProviderToolkitNoDataError,
+    IdentifierDataRetrievalError,
     IdentifierNotFoundError,
     InjectedDependencyError,
 )
@@ -758,11 +759,11 @@ def _calculate_split_fractions(column: DataColumn) -> list[tuple[float | None, f
     return fractions_found
 
 
-class SharadarIdentifierUnavailableError(IdentifierNotFoundError):
+class SharadarIdentifierUnavailableError(IdentifierDataRetrievalError):
     """
     Raised for an identifier whose batch failed after its retries or whose values could not be read.
 
-    An `IdentifierNotFoundError`, so the orchestrator skips the identifier and carries on with the run.
+    An `IdentifierDataRetrievalError`, so the orchestrator skips the identifier and carries on with the run.
     """
 
 
@@ -2154,7 +2155,7 @@ class Sharadar(
         try:
 
             return cls._parse_records(table, records)
-        except (DataProviderParsingError, DataProviderToolkitError) as error:
+        except DataProviderToolkitDataConversionError as error:
             # PyArrow reports a row number, not a ticker, so the offending tickers are worked out here
 
             raise cls._build_unparsable_values_error(table, records) from error
@@ -2217,7 +2218,7 @@ class Sharadar(
         for (ticker, ticker_records) in records_by_ticker.items():
             try:
                 ticker_table = cls._parse_records(table, ticker_records)
-            except (DataProviderParsingError, DataProviderToolkitError):
+            except DataProviderToolkitDataConversionError:
                 # this ticker's own rows already disagree among themselves
                 unreadable_tickers[ticker] = None
                 odd_value = cls._find_odd_value_out(ticker_records)

@@ -32,9 +32,9 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderApiError,
     DataProviderPaymentError,
     EntityProcessingError,
+    IdentifierDataRetrievalError,
     InjectedDependencyError,
     PassedArgumentError,
-    IdentifierNotFoundError,
 )
 from kaxanuk.data_curator.data_providers import DataProviderInterface
 from kaxanuk.data_curator.features import calculations
@@ -246,7 +246,7 @@ def main(
                     )
                     for (data_block, data_provider) in data_block_providers.items()
                 }
-            except IdentifierNotFoundError as error:
+            except IdentifierDataRetrievalError as error:
                 msg = "\n  ".join([
                     f"{main_identifier} skipping output as it presented the following error during data retrieval:",
                     str(error)

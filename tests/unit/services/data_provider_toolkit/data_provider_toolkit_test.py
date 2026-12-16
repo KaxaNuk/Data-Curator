@@ -10,9 +10,15 @@ from kaxanuk.data_curator.entities import FundamentalDataRow
 from kaxanuk.data_curator.exceptions import (
     DataProviderMultiEndpointCommonDataDiscrepancyError,
     DataProviderMultiEndpointCommonDataOrderError,
+    DataProviderMultiEndpointDuplicateKeysError,
+    DataProviderToolkitDataConversionError,
     DataProviderToolkitRuntimeError,
 )
-from kaxanuk.data_curator.services.data_provider_toolkit import DataProviderToolkit
+from kaxanuk.data_curator.services.data_provider_toolkit import (
+    DataProviderFieldPreprocessors,
+    DataProviderToolkit,
+    PreprocessedFieldMapping,
+)
 
 from .fixtures import endpoint_maps
 from ...fixtures import entity_tables
@@ -195,6 +201,16 @@ class TestConsolidateProcessedEndpointTables:
         assert result.equals(expected)
 
 
+class TestCreateEndpointTablesFromJsonMapping:
+    def test_field_changing_type_between_records_fails(self):
+        json_string = '[{"date": "2023-01-02", "netIncome": "100"}, {"date": "2023-01-03", "netIncome": 150}]'
+
+        with pytest.raises(DataProviderToolkitDataConversionError):
+            DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: json_string,
+            })
+
+
 class TestFindCommonTableMissingRowsMask:
     def test_subset_missing_some_rows(self):
         common_rows_table = pyarrow.table({
@@ -300,6 +316,31 @@ class TestProcessEndpointTables:
         expected = endpoint_maps.EXAMPLE_EXTENDED_ENDPOINT_TABLES_PROCESSED
 
         assert result == expected
+
+    def test_preprocessor_failing_to_convert_a_value_fails(self):
+        endpoint_field_map = {
+            endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: {
+                FundamentalDataRow.period_end_date: PreprocessedFieldMapping(
+                    ['date'],
+                    [DataProviderFieldPreprocessors.cast_datetime_to_date],
+                ),
+            },
+        }
+        endpoint_tables = {
+            endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
+                'date': [
+                    '2023-01-02',
+                    '',
+                ],
+            }),
+        }
+
+        with pytest.raises(DataProviderToolkitDataConversionError):
+            DataProviderToolkit.process_endpoint_tables(
+                data_block=FundamentalsDataBlock,
+                endpoint_field_map=endpoint_field_map,
+                endpoint_tables=endpoint_tables,
+            )
 
 
 class TestPrivateCalculateEndpointColumnRemaps:
@@ -550,7 +591,7 @@ class TestPrivateMergePrimaryKeySubsetsPreservingOrder:
             ])
 
     def test_key_tables_with_duplicate_rows_fails(self):
-        with pytest.raises(DataProviderToolkitRuntimeError):
+        with pytest.raises(DataProviderMultiEndpointDuplicateKeysError):
             DataProviderToolkit._merge_primary_key_subsets_preserving_order([
                 entity_tables.COMPOUND_KEY_MERGED_TABLE,
                 entity_tables.COMPOUND_KEY_MERGED_TABLE_DUPLICATE_ROWS

@@ -25,6 +25,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderMultiEndpointNullColumnsError,
     DataProviderParsingError,
     DataProviderToolkitArgumentError,
+    DataProviderToolkitDataConversionError,
     DataProviderToolkitNoDataError,
     DataProviderToolkitRuntimeError,
 )
@@ -530,8 +531,8 @@ class DataProviderToolkit:
 
         Raises
         ------
-        DataProviderToolkitRuntimeError
-            When JSON parsing fails for any endpoint
+        DataProviderToolkitDataConversionError
+            When JSON parsing fails for any endpoint, like when a field's values change type between records
         """
         try:
             endpoint_tables = {
@@ -541,7 +542,7 @@ class DataProviderToolkit:
         except DataProviderParsingError as error:
             msg = f"Failed to parse endpoint tables: {error}"
 
-            raise DataProviderToolkitRuntimeError(msg) from error
+            raise DataProviderToolkitDataConversionError(msg) from error
 
         return endpoint_tables
 
@@ -1001,8 +1002,8 @@ class DataProviderToolkit:
             When data_block is not a BaseDataBlock subclass
         DataProviderToolkitNoDataError
             When all provided tables are empty
-        DataProviderToolkitRuntimeError
-            When preprocessor execution fails
+        DataProviderToolkitDataConversionError
+            When a preprocessor can't convert a value, like an empty string to a date
         """
         if not issubclass(data_block, BaseDataBlock):
             msg = "data_block parameter needs to be a subclass of BaseDataBlock"
@@ -1047,7 +1048,7 @@ class DataProviderToolkit:
         except pyarrow.lib.ArrowInvalid as error:
             msg = f"Error running data provider preprocessors: {error}"
 
-            raise DataProviderToolkitRuntimeError(msg) from error
+            raise DataProviderToolkitDataConversionError(msg) from error
 
         return processed_endpoint_tables
 

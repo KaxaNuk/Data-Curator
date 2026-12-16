@@ -55,9 +55,10 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderMultiEndpointDuplicateKeysError,
     DataProviderMultiEndpointNullColumnsError,
     DataProviderPaymentError,
+    DataProviderToolkitDataError,
     DataProviderToolkitNoDataError,
-    DataProviderToolkitRuntimeError,
     IdentifierNotFoundError,
+    IdentifierUnprocessableDataError,
 )
 from kaxanuk.data_curator.data_providers.data_provider_interface import DataProviderInterface
 from kaxanuk.data_curator.modules.data_column import ReferencePeriods
@@ -128,6 +129,9 @@ class FinancialModelingPrepClient:
         ),
     )
 
+    # the HTTP client every request goes through; a class variable so tests can replace it in a subclass
+    _http_client_class: type[HttpClient] = HttpClient
+
     def __init__(
         self,
         *,
@@ -136,7 +140,7 @@ class FinancialModelingPrepClient:
         self._api_key = api_key
         # lowered to the free plan's for the rest of the run the first time the plan refuses it
         self._records_limit = self.MAX_RECORDS
-        self._http_client = HttpClient(
+        self._http_client = self._http_client_class(
             retry_policy=self.RETRY_POLICY,
             error_rules=self.ERROR_RULES,
             error_message_reader=self._read_error_message,
@@ -706,21 +710,27 @@ class FinancialModelingPrep(
             },
         )
 
-        endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
-            self.Endpoints.STOCK_DIVIDEND:
-                json.dumps(dividend_records)
-        })
-
         empty_dividend_data = DividendData(
             main_identifier=MainIdentifier(main_identifier),
             clock_spec=self._event_clock_spec,
             rows={}
         )
         try:
+            endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                self.Endpoints.STOCK_DIVIDEND:
+                    json.dumps(dividend_records)
+            })
             processed_endpoint_tables = DataProviderToolkit.process_endpoint_tables(
                 data_block=DividendsDataBlock,
                 endpoint_field_map=self._dividend_data_endpoint_map,
                 endpoint_tables=endpoint_tables,
+            )
+            # @todo trim based on start and end dates
+            consolidated_dividend_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
+                processed_endpoint_tables=processed_endpoint_tables,
+                table_merge_fields=[],
+                predominant_order_descending=True,
+                data_block=DividendsDataBlock,
             )
         except DataProviderToolkitNoDataError:
             msg = f"{main_identifier} dividend data endpoints returned no data"
@@ -728,18 +738,14 @@ class FinancialModelingPrep(
 
             return empty_dividend_data
 
-        # @todo trim based on start and end dates
-        try:
-            consolidated_dividend_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
-                processed_endpoint_tables=processed_endpoint_tables,
-                table_merge_fields=[],
-                predominant_order_descending=True,
-                data_block=DividendsDataBlock,
+        except DataProviderToolkitDataError as error:
+            self._log_unprocessable_data(
+                main_identifier,
+                'dividend',
+                error,
             )
-        except DataProviderToolkitRuntimeError:
-            # reraise as problem is with data provider logic
 
-            raise
+            return empty_dividend_data
 
         consolidated_dividend_table = consolidated_dividend_table_descending[::-1]
 
@@ -850,21 +856,20 @@ class FinancialModelingPrep(
             statement_params,
         )
 
-        endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
-            self.Endpoints.BALANCE_SHEET_STATEMENT:
-                json.dumps(balance_sheet_records),
-            self.Endpoints.CASH_FLOW_STATEMENT:
-                json.dumps(cash_flow_statement_records),
-            self.Endpoints.INCOME_STATEMENT:
-                json.dumps(income_statement_records),
-        })
-
         empty_fundamental_data = FundamentalData(
             main_identifier=MarketInstrumentIdentifier(main_identifier),
             clock_spec=self._fundamental_period_clock_specs[period],
             rows={}
         )
         try:
+            endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                self.Endpoints.BALANCE_SHEET_STATEMENT:
+                    json.dumps(balance_sheet_records),
+                self.Endpoints.CASH_FLOW_STATEMENT:
+                    json.dumps(cash_flow_statement_records),
+                self.Endpoints.INCOME_STATEMENT:
+                    json.dumps(income_statement_records),
+            })
             processed_endpoint_tables = DataProviderToolkit.process_endpoint_tables(
                 data_block=FundamentalsDataBlock,
                 endpoint_field_map=self._fundamental_data_endpoint_map,
@@ -875,10 +880,15 @@ class FinancialModelingPrep(
             logging.getLogger(__name__).warning(msg)
 
             return empty_fundamental_data
-        except DataProviderToolkitRuntimeError:
-            # reraise as problem is with data provider logic
 
-            raise
+        except DataProviderToolkitDataError as error:
+            self._log_unprocessable_data(
+                main_identifier,
+                'fundamental',
+                error,
+            )
+
+            return empty_fundamental_data
 
         # @todo put this try catch logic in a context manager ??
         # @todo trim based on start and end dates
@@ -913,11 +923,6 @@ class FinancialModelingPrep(
             logging.getLogger(__name__).error(msg)
 
             return empty_fundamental_data
-
-        except DataProviderToolkitRuntimeError:
-            # reraise as problem is with data provider logic
-
-            raise
 
         except DataProviderMultiEndpointCommonDataOrderError:
             msg = " ".join([
@@ -974,15 +979,24 @@ class FinancialModelingPrep(
                 processed_endpoint_tables=processed_endpoint_tables,
                 key_column_names=error.key_column_names,
             )
-            consolidated_fundamental_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
-                processed_endpoint_tables=no_discrepancy_processed_tables,
-                table_merge_fields=[
-                    FundamentalsDataBlock.clock_sync_field,
-                    FundamentalDataRow.period_end_date,
-                ],
-                predominant_order_descending=True,
-                data_block=FundamentalsDataBlock,
-            )
+            try:
+                consolidated_fundamental_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
+                    processed_endpoint_tables=no_discrepancy_processed_tables,
+                    table_merge_fields=[
+                        FundamentalsDataBlock.clock_sync_field,
+                        FundamentalDataRow.period_end_date,
+                    ],
+                    predominant_order_descending=True,
+                    data_block=FundamentalsDataBlock,
+                )
+            except DataProviderToolkitDataError as retry_error:
+                self._log_unprocessable_data(
+                    main_identifier,
+                    'fundamental',
+                    retry_error,
+                )
+
+                return empty_fundamental_data
 
         consolidated_fundamental_table = consolidated_fundamental_table_descending[::-1]
         warning_output_columns_map = {
@@ -1179,6 +1193,8 @@ class FinancialModelingPrep(
             The subclass a request failed with
         IdentifierNotFoundError
             When no endpoint returned any data for the identifier
+        IdentifierUnprocessableDataError
+            When the endpoints returned data that can't be processed, like unparseable dates or duplicate rows
         """
         unadjusted_records = self.client.fetch_daily_price_records(
             self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED,
@@ -1198,32 +1214,36 @@ class FinancialModelingPrep(
             start_date=start_date,
             end_date=end_date,
         )
-        endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
-            self.Endpoints.MARKET_DATA_DAILY_DIVIDEND_AND_SPLIT_ADJUSTED:
-                json.dumps(dividend_and_split_adjusted_records),
-            self.Endpoints.MARKET_DATA_DAILY_SPLIT_ADJUSTED:
-                json.dumps(split_adjusted_records),
-            self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED:
-                json.dumps(unadjusted_records),
-        })
-
         try:
+            endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                self.Endpoints.MARKET_DATA_DAILY_DIVIDEND_AND_SPLIT_ADJUSTED:
+                    json.dumps(dividend_and_split_adjusted_records),
+                self.Endpoints.MARKET_DATA_DAILY_SPLIT_ADJUSTED:
+                    json.dumps(split_adjusted_records),
+                self.Endpoints.MARKET_DATA_DAILY_UNADJUSTED:
+                    json.dumps(unadjusted_records),
+            })
             processed_endpoint_tables = DataProviderToolkit.process_endpoint_tables(
                 data_block=MarketDailyDataBlock,
                 endpoint_field_map=self._market_data_endpoint_map,
                 endpoint_tables=endpoint_tables,
+            )
+            consolidated_market_data_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
+                processed_endpoint_tables=processed_endpoint_tables,
+                table_merge_fields=[MarketDailyDataBlock.clock_sync_field],
+                predominant_order_descending=True,
+                data_block=MarketDailyDataBlock,
             )
         except DataProviderToolkitNoDataError as error:
             msg = f"{main_identifier} market data endpoints returned no data"
 
             raise IdentifierNotFoundError(msg) from error
 
-        consolidated_market_data_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
-            processed_endpoint_tables=processed_endpoint_tables,
-            table_merge_fields=[MarketDailyDataBlock.clock_sync_field],
-            predominant_order_descending=True,
-            data_block=MarketDailyDataBlock,
-        )
+        except DataProviderToolkitDataError as error:
+            msg = f"{main_identifier} market data endpoints returned data that can't be processed: {error}"
+
+            raise IdentifierUnprocessableDataError(msg) from error
+
         consolidated_market_data = consolidated_market_data_descending[::-1]
         market_data = MarketDailyDataBlock.assemble_entities_from_consolidated_table(
             consolidated_table=consolidated_market_data,
@@ -1272,21 +1292,27 @@ class FinancialModelingPrep(
             },
         )
 
-        endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
-            self.Endpoints.STOCK_SPLIT:
-                json.dumps(split_records)
-        })
-
         empty_split_data = SplitData(
                 main_identifier=MainIdentifier(main_identifier),
                 clock_spec=self._event_clock_spec,
                 rows={}
             )
         try:
+            endpoint_tables = DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                self.Endpoints.STOCK_SPLIT:
+                    json.dumps(split_records)
+            })
             processed_endpoint_tables = DataProviderToolkit.process_endpoint_tables(
                 data_block=SplitsDataBlock,
                 endpoint_field_map=self._split_data_endpoint_map,
                 endpoint_tables=endpoint_tables,
+            )
+            # @todo trim based on start and end dates
+            consolidated_split_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
+                processed_endpoint_tables=processed_endpoint_tables,
+                table_merge_fields=[],
+                predominant_order_descending=True,
+                data_block=SplitsDataBlock,
             )
         except DataProviderToolkitNoDataError:
             msg = f"{main_identifier} split data endpoints returned no data"
@@ -1294,20 +1320,53 @@ class FinancialModelingPrep(
 
             return empty_split_data
 
-        # @todo trim based on start and end dates
-        try:
-            consolidated_split_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
-                processed_endpoint_tables=processed_endpoint_tables,
-                table_merge_fields=[],
-                predominant_order_descending=True,
-                data_block=SplitsDataBlock,
+        except DataProviderToolkitDataError as error:
+            self._log_unprocessable_data(
+                main_identifier,
+                'split',
+                error,
             )
-        except DataProviderToolkitRuntimeError:
-            # reraise as problem is with data provider logic
 
-            raise
+            return empty_split_data
 
         consolidated_split_table = consolidated_split_table_descending[::-1]
+
+        split_date_column_name = SplitsDataBlock.get_field_qualified_name(
+            SplitsDataBlock.clock_sync_field
+        )
+        duplicate_split_date_rows_mask = DataProviderToolkit.find_duplicate_column_value_rows_mask(
+            consolidated_split_table,
+            split_date_column_name,
+        )
+        if duplicate_split_date_rows_mask is not None:
+            duplicate_split_columns_map = {
+                SplitsDataBlock.get_field_qualified_name(
+                    SplitDataRow.split_date
+                ): 'split_date',
+                SplitsDataBlock.get_field_qualified_name(
+                    SplitDataRow.numerator
+                ): 'numerator',
+                SplitsDataBlock.get_field_qualified_name(
+                    SplitDataRow.denominator
+                ): 'denominator',
+            }
+            duplicate_split_rows_table = (
+                consolidated_split_table
+                .select(duplicate_split_columns_map.keys())
+                .filter(duplicate_split_date_rows_mask)
+            )
+            duplicate_output_table = DataProviderToolkit.format_consolidated_discrepancy_table_for_output(
+                discrepancy_table=duplicate_split_rows_table,
+                output_column_renames=duplicate_split_columns_map,
+            )
+            msg = "\n".join([
+                f"{main_identifier} split data endpoint returned duplicate split dates,",
+                "omitting its split data. Duplicated splits:",
+                duplicate_output_table
+            ])
+            logging.getLogger(__name__).error(msg)
+
+            return empty_split_data
 
         split_data = SplitsDataBlock.assemble_entities_from_consolidated_table(
             consolidated_table=consolidated_split_table,
@@ -1356,3 +1415,28 @@ class FinancialModelingPrep(
             return False
 
         return True
+
+    @staticmethod
+    def _log_unprocessable_data(
+        main_identifier: str,
+        data_name: str,
+        error: DataProviderToolkitDataError,
+    ) -> None:
+        """
+        Log as an error that an identifier's data is omitted, as its data caused an error processing it.
+
+        Parameters
+        ----------
+        main_identifier
+            The stock's ticker
+        data_name
+            The name of the data omitted, like dividend
+        error
+            The error the data caused
+        """
+        msg = "\n".join([
+            f"{main_identifier} {data_name} data endpoints returned data that can't be processed,",
+            f"omitting its {data_name} data:",
+            str(error),
+        ])
+        logging.getLogger(__name__).error(msg)
