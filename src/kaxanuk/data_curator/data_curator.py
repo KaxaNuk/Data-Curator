@@ -38,6 +38,7 @@ from kaxanuk.data_curator.exceptions import (
 )
 from kaxanuk.data_curator.data_providers import DataProviderInterface
 from kaxanuk.data_curator.features import calculations
+from kaxanuk.data_curator.modules.error_note import ErrorNote
 from kaxanuk.data_curator.output_handlers import OutputHandlerInterface
 from kaxanuk.data_curator.services.column_builder import ColumnBuilder
 
@@ -238,14 +239,20 @@ def main(
             )
             try:
                 # keyed by their data blocks, as several data blocks can share the same main entity
-                data_block_entities: dict[type[BaseDataBlock], BaseDataEntity] = {
-                    data_block: data_provider.get_data_block_data(
-                        main_identifier=main_identifier,
-                        data_block=data_block,
-                        configuration=configuration,
-                    )
-                    for (data_block, data_provider) in data_block_providers.items()
-                }
+                data_block_entities: dict[type[BaseDataBlock], BaseDataEntity] = {}
+                for (data_block, data_provider) in data_block_providers.items():
+                    retrieval_note = " ".join([
+                        f"while retrieving the {data_block.__name__} data of {main_identifier}",
+                        f"from the {type(data_provider).__name__} data provider",
+                    ])
+                    # The note is for the errors stopping the run, as the logs of the handled ones below already
+                    # name the identifier, and their messages the data
+                    with ErrorNote(retrieval_note):
+                        data_block_entities[data_block] = data_provider.get_data_block_data(
+                            main_identifier=main_identifier,
+                            data_block=data_block,
+                            configuration=configuration,
+                        )
             except IdentifierDataRetrievalError as error:
                 msg = "\n  ".join([
                     f"{main_identifier} skipping output as it presented the following error during data retrieval:",
@@ -284,40 +291,47 @@ def main(
 
                 continue
 
-            # These errors stop the run, as they need fixing in the data provider or the calculation that raises them
-            try:
-                column_builder = ColumnBuilder(
-                    data_block_entities=data_block_entities,
-                )
-                output_columns = column_builder.process_columns(configuration.columns)
-            except ColumnBuilderClockError as error:
-                data_provider = data_block_providers[error.data_block]
-                msg = "\n  ".join([
-                    " ".join([
-                        f"{main_identifier} {error.data_block.__name__} data from the",
-                        f"{type(data_provider).__name__} data provider can't be synced to the master clock,",
-                        "which the data provider needs to handle. Stopping the run:",
-                    ]),
-                    str(error),
-                ])
-                logging.getLogger(__name__).critical(msg)
+            # Only the errors left unhandled get the note, as the handled ones already name the identifier
+            with ErrorNote(f"while building the columns of {main_identifier}"):
+                # These errors stop the run, as they need fixing in the data provider or the calculation raising them
+                try:
+                    column_builder = ColumnBuilder(
+                        data_block_entities=data_block_entities,
+                    )
+                    output_columns = column_builder.process_columns(configuration.columns)
+                except ColumnBuilderClockError as error:
+                    data_provider = data_block_providers[error.data_block]
+                    msg = "\n  ".join([
+                        " ".join([
+                            f"{main_identifier} {error.data_block.__name__} data from the",
+                            f"{type(data_provider).__name__} data provider can't be synced to the master clock,",
+                            "which the data provider needs to handle. Stopping the run:",
+                        ]),
+                        str(error),
+                    ])
+                    logging.getLogger(__name__).critical(msg)
 
-                return
-            except ColumnBuilderCalculationError as error:
-                msg = _format_calculation_error_message(
-                    error,
-                    custom_calculation_modules=custom_calculation_modules,
-                    main_identifier=main_identifier,
-                )
-                logging.getLogger(__name__).critical(msg)
+                    return
+                except ColumnBuilderCalculationError as error:
+                    msg = _format_calculation_error_message(
+                        error,
+                        custom_calculation_modules=custom_calculation_modules,
+                        main_identifier=main_identifier,
+                    )
+                    logging.getLogger(__name__).critical(msg)
 
-                return
+                    return
 
             for output_handler in output_handlers:
-                output_handler.output_data(
-                    main_identifier=main_identifier,
-                    columns=output_columns
-                )
+                output_note = " ".join([
+                    f"while outputting the columns of {main_identifier}",
+                    f"through the {type(output_handler).__name__} output handler",
+                ])
+                with ErrorNote(output_note):
+                    output_handler.output_data(
+                        main_identifier=main_identifier,
+                        columns=output_columns
+                    )
 
             logging.getLogger(__name__).info(
                 "Output processed for: %s",
@@ -331,7 +345,9 @@ def main(
         # a provider's request that still fails after its retries, or that retrying can't fix, like a rejected key
         DataProviderApiError,
     ) as error:
-        logging.getLogger(__name__).critical(str(error))
+        logging.getLogger(__name__).critical(
+            ErrorNote.format_exception(error)
+        )
     else:
         logging.getLogger(__name__).info("Finished processing data!")
 

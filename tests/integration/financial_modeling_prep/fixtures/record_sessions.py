@@ -69,7 +69,6 @@ from kaxanuk.data_curator.entities import Configuration
 from kaxanuk.data_curator.exceptions import (
     DataCuratorError,
     DataProviderPaymentError,
-    EntityProcessingError,
     IdentifierNotFoundError,
 )
 from kaxanuk.data_curator.services.http_client import HttpClient
@@ -811,7 +810,7 @@ SESSION_RECIPES = {
         },
     ),
     # 688836.SS, listed recently, has no filing date in any of its yearly statements, nor in one of its two quarterly
-    # filings, which the provider can then neither order nor drop
+    # filings, so the provider omits its fundamental data of both periods
     NEW_COMPANY_NULL_FILING_DATES.name: SessionRecipe.for_edge_case(
         NEW_COMPANY_NULL_FILING_DATES,
         data_requests=(
@@ -822,7 +821,6 @@ SESSION_RECIPES = {
             ),
             DataRequest(
                 data_block=FundamentalsDataBlock,
-                expected_error_class=EntityProcessingError,
                 symbol='688836.SS',
             ),
         ),
@@ -833,7 +831,6 @@ SESSION_RECIPES = {
         data_requests=(
             DataRequest(
                 data_block=FundamentalsDataBlock,
-                expected_error_class=EntityProcessingError,
                 symbol='NACON.PA',
             ),
         ),
