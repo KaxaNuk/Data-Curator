@@ -21,8 +21,6 @@ from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
 from kaxanuk.data_curator.data_blocks.market_daily import MarketDailyDataBlock
 from kaxanuk.data_curator.data_blocks.splits import SplitsDataBlock
 from kaxanuk.data_curator.exceptions import (
-    DataBlockEntityMissingValueError,
-    EntityProcessingError,
     IdentifierNotFoundError,
     IdentifierUnprocessableDataError,
 )
@@ -682,6 +680,25 @@ class TestGetFundamentalData:
 
         assert len(error_messages) == 1
 
+    def test_new_company_null_annual_filing_dates_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=NEW_COMPANY_NULL_FILING_DATES.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=ANNUAL_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2023-12-31|2023|FY',
+        )
+
+        assert len(error_messages) == 1
+
     def test_new_company_null_annual_filing_dates_return_no_rows(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
@@ -694,35 +711,81 @@ class TestGetFundamentalData:
 
         assert result.rows == {}
 
-    def test_new_company_null_quarterly_filing_date_raises_entity_processing_error(
+    def test_new_company_null_quarterly_filing_date_is_logged_as_error(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        with pytest.raises(
-            EntityProcessingError,
-            match='unordered or duplicate dates',
-        ):
+        with caplog.at_level(logging.WARNING):
             provider.get_data_block_data(
                 main_identifier=NEW_COMPANY_NULL_FILING_DATES.symbol,
                 data_block=FundamentalsDataBlock,
                 configuration=QUARTERLY_CONFIGURATION,
             )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2025-06-30|2025|Q2',
+        )
 
-    def test_null_filing_date_raises_entity_processing_error_from_missing_value(
+        assert len(error_messages) == 1
+
+    def test_new_company_null_quarterly_filing_date_returns_no_rows(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
     ) -> None:
-        with pytest.raises(EntityProcessingError) as exception_info:
+        result = provider.get_data_block_data(
+            main_identifier=NEW_COMPANY_NULL_FILING_DATES.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
+
+    def test_null_filing_date_is_logged_as_error_identifying_its_statements(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
             provider.get_data_block_data(
                 main_identifier=NULL_FILING_DATE.symbol,
                 data_block=FundamentalsDataBlock,
                 configuration=QUARTERLY_CONFIGURATION,
             )
-
-        assert isinstance(
-            exception_info.value.__cause__,
-            DataBlockEntityMissingValueError,
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            'without a filing date',
         )
+        expected_error_message = "\n".join([
+            f"{NULL_FILING_DATE.symbol} fundamental data endpoints returned statements without a filing date,",
+            "omitting its fundamental data. Statements without a filing date, per endpoint:",
+            "https://financialmodelingprep.com/stable/cash-flow-statement:",
+            "----------------------",
+            "date|fiscalYear|period",
+            "2018-09-30|2019|Q2",
+            "----------------------",
+            "https://financialmodelingprep.com/stable/income-statement:",
+            "----------------------",
+            "date|fiscalYear|period",
+            "2018-09-30|2019|Q2",
+            "----------------------",
+        ])
+
+        assert error_messages == [expected_error_message]
+
+    def test_null_filing_date_returns_no_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=NULL_FILING_DATE.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+
+        assert result.rows == {}
 
     def test_placeholder_filing_dates_are_kept_as_given(
         self,

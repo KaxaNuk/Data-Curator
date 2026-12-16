@@ -68,6 +68,7 @@ from kaxanuk.data_curator.services.data_provider_toolkit import (
     DataProviderToolkit,
     EndpointFieldMap,
     PreprocessedFieldMapping,
+    ProcessedEndpointTables,
 )
 from kaxanuk.data_curator.services.http_client import (
     HttpClient,
@@ -890,6 +891,21 @@ class FinancialModelingPrep(
 
             return empty_fundamental_data
 
+        # Dropping only the statements without a filing date would show older figures as the latest available
+        # ones at the time, and break the rolling window calculations that need their rows present, even if empty
+        statements_without_filing_date_reports = self._format_statements_without_filing_date(
+            processed_endpoint_tables
+        )
+        if len(statements_without_filing_date_reports) > 0:
+            msg = "\n".join([
+                f"{main_identifier} fundamental data endpoints returned statements without a filing date,",
+                "omitting its fundamental data. Statements without a filing date, per endpoint:",
+                *statements_without_filing_date_reports,
+            ])
+            logging.getLogger(__name__).error(msg)
+
+            return empty_fundamental_data
+
         # @todo put this try catch logic in a context manager ??
         # @todo trim based on start and end dates
         try:
@@ -1415,6 +1431,74 @@ class FinancialModelingPrep(
             return False
 
         return True
+
+    @classmethod
+    def _format_statements_without_filing_date(
+        cls,
+        processed_endpoint_tables: ProcessedEndpointTables,
+    ) -> list[str]:
+        """
+        Format what identifies each statement without a filing date, so it can be reported to the data provider.
+
+        Parameters
+        ----------
+        processed_endpoint_tables
+            The processed tables of the statements endpoints
+
+        Returns
+        -------
+        For each endpoint with statements without a filing date, the endpoint followed by a table of those statements'
+        period end, fiscal year and fiscal period under their tag names, or an empty list if there are none
+        """
+        filing_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalsDataBlock.clock_sync_field
+        )
+        identifying_column_names = [
+            FundamentalsDataBlock.get_field_qualified_name(field)
+            for field in (
+                FundamentalDataRow.period_end_date,
+                FundamentalDataRow.fiscal_year,
+                FundamentalDataRow.fiscal_period,
+            )
+        ]
+        endpoint_reports = []
+        for (endpoint, table) in processed_endpoint_tables.items():
+            if table.num_rows == 0:
+                continue
+
+            statements_without_filing_date_table = (
+                table
+                .filter(
+                    pyarrow.compute.is_null(
+                        table[filing_date_column_name]
+                    )
+                )
+                .select(identifying_column_names)
+            )
+            if statements_without_filing_date_table.num_rows == 0:
+                continue
+
+            identifying_tag_names = [
+                DataProviderToolkit.get_provider_tag_for_entity_column(
+                    data_block=FundamentalsDataBlock,
+                    endpoint=endpoint,
+                    endpoint_field_map=cls._fundamental_data_endpoint_map,
+                    entity_column_name=column_name,
+                )
+                for column_name in identifying_column_names
+            ]
+            statements_output_table = DataProviderToolkit.format_consolidated_discrepancy_table_for_output(
+                discrepancy_table=statements_without_filing_date_table,
+                output_column_renames=identifying_tag_names,
+            )
+            endpoint_reports.append(
+                "\n".join([
+                    f"{endpoint}:",
+                    statements_output_table,
+                ])
+            )
+
+        return endpoint_reports
 
     @staticmethod
     def _log_unprocessable_data(
