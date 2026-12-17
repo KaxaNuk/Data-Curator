@@ -532,17 +532,17 @@ class DataProviderToolkit:
         Raises
         ------
         DataProviderToolkitDataConversionError
-            When JSON parsing fails for any endpoint, like when a field's values change type between records
+            When JSON parsing fails for any endpoint, like when a field's values change type between records, naming
+            the endpoint
         """
-        try:
-            endpoint_tables = {
-                endpoint: cls._create_table_from_json_string(json_string)
-                for (endpoint, json_string) in endpoint_json_strings.items()
-            }
-        except DataProviderParsingError as error:
-            msg = f"Failed to parse endpoint tables: {error}"
+        endpoint_tables: EndpointTables = {}
+        for (endpoint, json_string) in endpoint_json_strings.items():
+            try:
+                endpoint_tables[endpoint] = cls._create_table_from_json_string(json_string)
+            except DataProviderParsingError as error:
+                msg = f"Failed to parse the {endpoint} endpoint table: {error}"
 
-            raise DataProviderToolkitDataConversionError(msg) from error
+                raise DataProviderToolkitDataConversionError(msg) from error
 
         return endpoint_tables
 
@@ -1003,7 +1003,7 @@ class DataProviderToolkit:
         DataProviderToolkitNoDataError
             When all provided tables are empty
         DataProviderToolkitDataConversionError
-            When a preprocessor can't convert a value, like an empty string to a date
+            When a preprocessor can't convert a value, like an empty string to a date, naming the endpoint and field
         """
         if not issubclass(data_block, BaseDataBlock):
             msg = "data_block parameter needs to be a subclass of BaseDataBlock"
@@ -1039,18 +1039,12 @@ class DataProviderToolkit:
         )
 
         # run processors
-        try:
-            processed_endpoint_tables = cls._process_remapped_endpoint_tables(
-                data_block,
-                endpoint_field_preprocessors,
-                remapped_endpoint_tables,
-            )
-        except pyarrow.lib.ArrowInvalid as error:
-            msg = f"Error running data provider preprocessors: {error}"
 
-            raise DataProviderToolkitDataConversionError(msg) from error
-
-        return processed_endpoint_tables
+        return cls._process_remapped_endpoint_tables(
+            data_block,
+            endpoint_field_preprocessors,
+            remapped_endpoint_tables,
+        )
 
     @staticmethod
     def _calculate_common_column_discrepancies(
@@ -1539,6 +1533,11 @@ class DataProviderToolkit:
         -------
         EndpointTables
             Dictionary mapping endpoints to tables with preprocessed fields
+
+        Raises
+        ------
+        DataProviderToolkitDataConversionError
+            When a preprocessor can't convert a value, like an empty string to a date, naming the endpoint and field
         """
         processed_tables: EndpointTables = {}
 
@@ -1586,15 +1585,24 @@ class DataProviderToolkit:
 
                 # Chain preprocessors
                 result = input_columns
-                for preprocessor in preprocessed_mapping.preprocessors:
-                    # Apply preprocessor with current result(s) as positional arguments
-                    result = (
-                        preprocessor(*result) if isinstance(result, list)
-                        else preprocessor(result)
-                    )
+                try:
+                    for preprocessor in preprocessed_mapping.preprocessors:
+                        # Apply preprocessor with current result(s) as positional arguments
+                        result = (
+                            preprocessor(*result) if isinstance(result, list)
+                            else preprocessor(result)
+                        )
 
-                    # Wrap output in DataColumn.load() for next preprocessor
-                    result = DataColumn.load(result)
+                        # Wrap output in DataColumn.load() for next preprocessor
+                        result = DataColumn.load(result)
+                except pyarrow.lib.ArrowInvalid as error:
+                    tag_names = ", ".join(preprocessed_mapping.tags)
+                    msg = " ".join([
+                        f"Error running the data provider preprocessors for {qualified_field_name}",
+                        f"on the {endpoint} endpoint's {tag_names} values: {error}",
+                    ])
+
+                    raise DataProviderToolkitDataConversionError(msg) from error
 
                 # Get final pyarrow.Array
                 final_column = result.to_pyarrow()

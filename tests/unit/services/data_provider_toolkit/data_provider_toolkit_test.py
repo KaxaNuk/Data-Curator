@@ -210,6 +210,19 @@ class TestCreateEndpointTablesFromJsonMapping:
                 endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: json_string,
             })
 
+    def test_parsing_error_names_its_endpoint(self):
+        with pytest.raises(DataProviderToolkitDataConversionError) as error_info:
+            DataProviderToolkit.create_endpoint_tables_from_json_mapping({
+                endpoint_maps.Endpoints.INCOME_STATEMENT: '[{"date": "2023-01-02", "netIncome": 100}]',
+                endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: ''.join([
+                    '[{"date": "2023-01-02", "netIncome": "100"},',
+                    ' {"date": "2023-01-03", "netIncome": 150}]',
+                ]),
+            })
+        expected_start = "Failed to parse the /cash-flow-statement endpoint table: "
+
+        assert str(error_info.value).startswith(expected_start)
+
 
 class TestFindCommonTableMissingRowsMask:
     def test_subset_missing_some_rows(self):
@@ -341,6 +354,47 @@ class TestProcessEndpointTables:
                 endpoint_field_map=endpoint_field_map,
                 endpoint_tables=endpoint_tables,
             )
+
+    def test_preprocessing_error_names_its_endpoint_and_field(self):
+        date_field_mapping = PreprocessedFieldMapping(
+            ['date'],
+            [DataProviderFieldPreprocessors.cast_datetime_to_date],
+        )
+        endpoint_field_map = {
+            endpoint_maps.Endpoints.INCOME_STATEMENT: {
+                FundamentalDataRow.period_end_date: date_field_mapping,
+            },
+            endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: {
+                FundamentalDataRow.period_end_date: date_field_mapping,
+            },
+        }
+        endpoint_tables = {
+            endpoint_maps.Endpoints.INCOME_STATEMENT: pyarrow.table({
+                'date': [
+                    '2023-01-02',
+                    '2023-01-03',
+                ],
+            }),
+            endpoint_maps.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
+                'date': [
+                    '2023-01-02',
+                    '',
+                ],
+            }),
+        }
+
+        with pytest.raises(DataProviderToolkitDataConversionError) as error_info:
+            DataProviderToolkit.process_endpoint_tables(
+                data_block=FundamentalsDataBlock,
+                endpoint_field_map=endpoint_field_map,
+                endpoint_tables=endpoint_tables,
+            )
+        expected_start = " ".join([
+            "Error running the data provider preprocessors for FundamentalDataRow.period_end_date",
+            "on the /cash-flow-statement endpoint's date values: ",
+        ])
+
+        assert str(error_info.value).startswith(expected_start)
 
 
 class TestPrivateCalculateEndpointColumnRemaps:
