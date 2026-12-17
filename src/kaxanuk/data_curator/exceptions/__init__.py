@@ -718,6 +718,56 @@ class DataProviderMultiEndpointNullColumnsError(DataProviderToolkitDataError):
         )
 
 
+class DataProviderMultiEndpointNullKeysError(DataProviderToolkitDataError):
+    """
+    Raised when endpoints returned records with values, but none in their primary key columns, so they can't be merged.
+
+    Its message lists the records, with every value they have, so they can be found in the endpoints' responses. The
+    records without any value at all aren't included, as they're only empty records padding a table.
+
+    Parameters
+    ----------
+    key_column_names
+        The names of the primary key columns
+    null_key_records
+        Mapping from each endpoint to the table of its records without any primary key value
+    """
+
+    # the most records of each endpoint the message lists:
+    LISTED_RECORDS_PER_ENDPOINT = 5
+
+    def __init__(
+        self,
+        key_column_names: list[str],
+        null_key_records: dict[str, pyarrow.Table],
+    ):
+        self.key_column_names = key_column_names
+        self.null_key_records = null_key_records
+        record_lines = []
+        for (endpoint, records_table) in null_key_records.items():
+            listed_records_table = records_table.slice(
+                0,
+                self.LISTED_RECORDS_PER_ENDPOINT,
+            )
+            for record in listed_records_table.to_pylist():
+                record_values = ", ".join([
+                    f"{column_name}={value}"
+                    for (column_name, value) in record.items()
+                ])
+                record_lines.append(f"{endpoint}: {record_values}")
+
+            unlisted_record_count = records_table.num_rows - listed_records_table.num_rows
+            if unlisted_record_count:
+                record_lines.append(f"{endpoint}: and {unlisted_record_count} more")
+
+        key_columns = ", ".join(key_column_names)
+        message = "\n\t".join([
+            f"Endpoints returned records without a value in any of their primary key columns, {key_columns}:",
+            *record_lines,
+        ])
+        super().__init__(message)
+
+
 class DataProviderToolkitDataConversionError(DataProviderToolkitDataError):
     """
     A data provider's response holds a value the toolkit can't convert to its column's type, like a date that isn't

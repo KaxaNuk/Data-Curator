@@ -50,6 +50,7 @@ from .fixtures.financial_modeling_prep_mock import (
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
+    NULL_MARKET_DATE,
     PAID_PLAN_API_KEY,
     PLACEHOLDER_FILING_DATES,
     QUARTERLY_CONFIGURATION,
@@ -859,6 +860,32 @@ class TestGetMarketData:
                 data_block=MarketDailyDataBlock,
                 configuration=QUARTERLY_CONFIGURATION,
             )
+
+    def test_null_date_raises_unprocessable_data_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # The prices without a date used to be dropped by the merge, leaving that day's unadjusted prices null
+        with pytest.raises(IdentifierUnprocessableDataError):
+            provider.get_data_block_data(
+                main_identifier=NULL_MARKET_DATE.symbol,
+                data_block=MarketDailyDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+
+    def test_null_date_error_names_its_endpoint(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        with pytest.raises(IdentifierUnprocessableDataError) as error_info:
+            provider.get_data_block_data(
+                main_identifier=NULL_MARKET_DATE.symbol,
+                data_block=MarketDailyDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        expected_record_start = "\n\thttps://financialmodelingprep.com/stable/historical-price-eod/non-split-adjusted: "
+
+        assert expected_record_start in str(error_info.value)
 
     def test_unknown_symbol_raises_identifier_not_found(
         self,

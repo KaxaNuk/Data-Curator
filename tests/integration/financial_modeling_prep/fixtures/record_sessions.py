@@ -101,6 +101,7 @@ from .financial_modeling_prep_mock import (
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
+    NULL_MARKET_DATE,
     PAID_PLAN_API_KEY,
     PLACEHOLDER_FILING_DATES,
     UNKNOWN_SYMBOL,
@@ -311,6 +312,34 @@ class RecordDerivations:
             {
                 **records[0],
                 field_name: '',
+            },
+            *records[1:],
+        ]
+
+    @staticmethod
+    def null_latest_record_field(
+        records: list[ResponseRecord],
+        *,
+        field_name: str,
+    ) -> list[ResponseRecord]:
+        """
+        Null a field of the latest record, which is the first one, the way the web service writes its missing values.
+
+        Parameters
+        ----------
+        records
+            The records of a response
+        field_name
+            The name of the field nulled
+
+        Returns
+        -------
+        The records, with the field of the latest one null
+        """
+        return [
+            {
+                **records[0],
+                field_name: None,
             },
             *records[1:],
         ]
@@ -836,6 +865,25 @@ SESSION_RECIPES = {
         ),
         kept_records_end_date=datetime.date(2019, 12, 31),
         kept_records_start_date=datetime.date(2017, 7, 1),
+    ),
+    # derived, as no company's prices were found without a date: MSFT's prices of June 2021, with the date of its
+    # latest unadjusted prices null
+    NULL_MARKET_DATE.name: SessionRecipe.for_edge_case(
+        NULL_MARKET_DATE,
+        data_requests=(
+            DataRequest(
+                data_block=MarketDailyDataBlock,
+                symbol='MSFT',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2021, 6, 30),
+        kept_records_start_date=datetime.date(2021, 6, 1),
+        record_derivations={
+            MARKET_DATA_DAILY_UNADJUSTED_PATH: functools.partial(
+                RecordDerivations.null_latest_record_field,
+                field_name='date',
+            ),
+        },
     ),
     # CMO.AX's statements are dated as filed on the last day of their periods
     PLACEHOLDER_FILING_DATES.name: SessionRecipe.for_edge_case(

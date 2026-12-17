@@ -1,5 +1,6 @@
 import dataclasses
 import enum
+import functools
 import io
 import re
 import typing
@@ -23,6 +24,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderMultiEndpointCommonDataOrderError,
     DataProviderMultiEndpointDuplicateKeysError,
     DataProviderMultiEndpointNullColumnsError,
+    DataProviderMultiEndpointNullKeysError,
     DataProviderParsingError,
     DataProviderToolkitArgumentError,
     DataProviderToolkitDataConversionError,
@@ -191,6 +193,8 @@ class DataProviderToolkit:
             When an endpoint table has multiple rows sharing the same primary key
         DataProviderMultiEndpointNullColumnsError
             When any endpoint table contains a column whose every value is null
+        DataProviderMultiEndpointNullKeysError
+            When any of several endpoint tables has records with values, but none in any of their primary key columns
         DataProviderToolkitRuntimeError
             When no tables contain required primary key columns
         """
@@ -229,6 +233,18 @@ class DataProviderToolkit:
                 f"{field.__objclass__.__name__}.{field.__name__}"
                 for field in table_merge_fields
             ]
+
+        # The records with values but no primary key value can't be merged with the other endpoints' records
+        null_key_records = DataProviderToolkit._find_null_key_records(
+            processed_endpoint_tables,
+            key_column_names,
+        )
+        if null_key_records:
+            raise DataProviderMultiEndpointNullKeysError(
+                key_column_names=key_column_names,
+                null_key_records=null_key_records,
+            )
+
         primary_key_subsets = [
             table.select(key_column_names)
             for table in processed_endpoint_tables.values()
@@ -1345,6 +1361,77 @@ class DataProviderToolkit:
         return table_combined.filter(keep_mask)
 
     @staticmethod
+    def _find_null_key_records(
+        endpoint_tables: EndpointTables,
+        key_column_names: list[str],
+    ) -> dict[str, pyarrow.Table]:
+        """
+        Find each endpoint table's records with values, but none in any of their primary key columns.
+
+        The records without any value at all are left out, as they're empty records padding a table where its
+        endpoint has no record, which the merge drops without losing any data. The tables without the primary key
+        columns, like the ones of empty responses, have no such records.
+
+        Parameters
+        ----------
+        endpoint_tables
+            Dictionary mapping endpoints to their tables
+        key_column_names
+            The names of the primary key columns
+
+        Returns
+        -------
+        Mapping from each endpoint with any such records to the table of them
+        """
+        if not key_column_names:
+            # Without primary key columns, no record can lack their values
+
+            return {}
+
+        null_key_records = {}
+        for (endpoint, table) in endpoint_tables.items():
+            if not all(
+                key_column_name in table.column_names
+                for key_column_name in key_column_names
+            ):
+                continue
+
+            key_column_null_masks = [
+                pyarrow.compute.is_null(
+                    table[key_column_name]
+                )
+                for key_column_name in key_column_names
+            ]
+            null_keys_mask = functools.reduce(
+                pyarrow.compute.and_,
+                key_column_null_masks,
+            )
+            if not pyarrow.compute.any(null_keys_mask).as_py():
+                continue
+
+            # The values only get checked in the few records without a key
+            null_key_table = table.filter(null_keys_mask)
+            value_column_valid_masks = [
+                pyarrow.compute.is_valid(
+                    null_key_table[column_name]
+                )
+                for column_name in null_key_table.column_names
+                if column_name not in key_column_names
+            ]
+            if not value_column_valid_masks:
+                continue
+
+            with_values_mask = functools.reduce(
+                pyarrow.compute.or_,
+                value_column_valid_masks,
+            )
+            null_key_table_with_values = null_key_table.filter(with_values_mask)
+            if null_key_table_with_values.num_rows:
+                null_key_records[str(endpoint)] = null_key_table_with_values
+
+        return null_key_records
+
+    @staticmethod
     def _merge_primary_key_subsets_preserving_order(
         primary_key_subsets_tables: list[PrimaryKeyTable],
         *,
@@ -1356,6 +1443,11 @@ class DataProviderToolkit:
         Combines multiple tables containing subsets of primary keys into a
         single unified ordering using topological sorting to maintain order
         consistency across all input subsets.
+
+        The keys whose every column is null are left out, as they're the
+        keys of empty records, padding an endpoint's table where it has no
+        record: `consolidate_processed_endpoint_tables` rejects the records
+        with values but no key before getting here.
 
         Parameters
         ----------

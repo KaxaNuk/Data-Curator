@@ -233,6 +233,10 @@ NULL_FILING_DATE = EdgeCase(
     name='null_filing_date',
     symbol='KXNL.PA',
 )
+NULL_MARKET_DATE = EdgeCase(
+    name='null_market_date',
+    symbol='KXNM',
+)
 PLACEHOLDER_FILING_DATES = EdgeCase(
     name='placeholder_filing_dates',
     symbol='KXPF.AX',
@@ -265,6 +269,7 @@ EDGE_CASES = (
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
+    NULL_MARKET_DATE,
     PLACEHOLDER_FILING_DATES,
     UNKNOWN_SYMBOL_EDGE_CASE,
 )

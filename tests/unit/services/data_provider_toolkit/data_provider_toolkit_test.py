@@ -11,6 +11,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderMultiEndpointCommonDataDiscrepancyError,
     DataProviderMultiEndpointCommonDataOrderError,
     DataProviderMultiEndpointDuplicateKeysError,
+    DataProviderMultiEndpointNullKeysError,
     DataProviderToolkitDataConversionError,
     DataProviderToolkitRuntimeError,
 )
@@ -32,6 +33,33 @@ def endpoints_fundamental_example():
         INCOME_STATEMENT = 'income-statement'
 
     return Endpoints
+
+
+@pytest.fixture
+def null_key_endpoint_tables():
+    # The income statement's second record has no filing date, the only primary key column
+    return {
+        entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
+            'MiniFundamentalRow.filing_date': [
+                datetime.date(2023, 1, 2),
+                datetime.date(2023, 1, 3),
+            ],
+            'MiniFundamentalRowCashFlow.net_income': [
+                3.5,
+                4.5,
+            ],
+        }),
+        entity_tables.Endpoints.INCOME_STATEMENT: pyarrow.table({
+            'MiniFundamentalRow.filing_date': [
+                datetime.date(2023, 1, 2),
+                None,
+            ],
+            'MiniFundamentalRowIncomeStatement.cost_of_revenue': [
+                5.5,
+                6.5,
+            ],
+        }),
+    }
 
 
 def check_if_table_preserves_row_order(
@@ -197,6 +225,68 @@ class TestConsolidateProcessedEndpointTables:
             data_block=endpoint_maps.ExtendedFundamentalsDataBlock,
         )
         expected = endpoint_maps.EXAMPLE_EXTENDED_CONSOLIDATED_TABLE
+
+        assert result.equals(expected)
+
+    def test_record_without_key_value_fails(self, null_key_endpoint_tables):
+        with pytest.raises(DataProviderMultiEndpointNullKeysError):
+            DataProviderToolkit.consolidate_processed_endpoint_tables(
+                processed_endpoint_tables=null_key_endpoint_tables,
+                table_merge_fields=[entity_tables.MiniFundamentalRow.filing_date],
+            )
+
+    def test_record_without_key_value_error_names_its_endpoint_and_record(self, null_key_endpoint_tables):
+        with pytest.raises(DataProviderMultiEndpointNullKeysError) as error_info:
+            DataProviderToolkit.consolidate_processed_endpoint_tables(
+                processed_endpoint_tables=null_key_endpoint_tables,
+                table_merge_fields=[entity_tables.MiniFundamentalRow.filing_date],
+            )
+        expected = "\n\t".join([
+            " ".join([
+                "Endpoints returned records without a value in any of their primary key columns,",
+                "MiniFundamentalRow.filing_date:",
+            ]),
+            " ".join([
+                "/income-statement: MiniFundamentalRow.filing_date=None,",
+                "MiniFundamentalRowIncomeStatement.cost_of_revenue=6.5",
+            ]),
+        ])
+
+        assert str(error_info.value) == expected
+
+    def test_empty_record_without_key_value_dropped(self, null_key_endpoint_tables):
+        # An empty record pads a table where its endpoint has no record, so dropping it loses nothing
+        endpoint_tables_with_empty_record = {
+            **null_key_endpoint_tables,
+            entity_tables.Endpoints.INCOME_STATEMENT: pyarrow.table({
+                'MiniFundamentalRow.filing_date': [
+                    datetime.date(2023, 1, 2),
+                    None,
+                ],
+                'MiniFundamentalRowIncomeStatement.cost_of_revenue': [
+                    5.5,
+                    None,
+                ],
+            }),
+        }
+        result = DataProviderToolkit.consolidate_processed_endpoint_tables(
+            processed_endpoint_tables=endpoint_tables_with_empty_record,
+            table_merge_fields=[entity_tables.MiniFundamentalRow.filing_date],
+        )
+        expected = pyarrow.table({
+            'MiniFundamentalRow.filing_date': [
+                datetime.date(2023, 1, 2),
+                datetime.date(2023, 1, 3),
+            ],
+            'MiniFundamentalRowCashFlow.net_income': [
+                3.5,
+                4.5,
+            ],
+            'MiniFundamentalRowIncomeStatement.cost_of_revenue': [
+                5.5,
+                None,
+            ],
+        })
 
         assert result.equals(expected)
 
