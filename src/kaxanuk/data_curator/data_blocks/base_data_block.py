@@ -16,6 +16,7 @@ from kaxanuk.data_curator.exceptions import (
     DataBlockEntityPackingError,
     DataBlockIncorrectMappingTypeError,
     DataBlockIncorrectPackingStructureError,
+    DataBlockRowEntityError,
     DataBlockRowEntityErrorGroup,
     DataBlockTypeConversionError,
     DataBlockTypeConversionNotImplementedError,
@@ -834,7 +835,7 @@ class BaseDataBlock:
         DataBlockEntityPackingError
             If type conversion fails during entity creation.
         DataBlockRowEntityErrorGroup
-            If entity instantiation fails for one or more rows.
+            If entity instantiation fails for one or more rows, holding a `DataBlockRowEntityError` for each.
         """
         # The clock sync field can be inherited by an extension of the entity declaring it
         clock_sync_entity = cls.get_field_entity(clock_sync_field)
@@ -924,9 +925,10 @@ class BaseDataBlock:
                             and not cls._is_nullable_type(field_types[name])
                         ):
                             raise DataBlockEntityMissingValueError(
-                                entity.__name__,
-                                clock_column[index].as_py(),
-                                name,
+                                entity_name=entity.__name__,
+                                clock_sync_field_name=clock_sync_field.__name__,
+                                clock_sync_value=clock_column[index].as_py(),
+                                field_name=name,
                             )
 
                         typed_row[name] = cls.convert_value_to_type(
@@ -935,13 +937,15 @@ class BaseDataBlock:
                         )
                 except DataBlockTypeConversionError as error:
                     raise DataBlockEntityPackingError(
-                        entity.__name__,
-                        clock_column[index].as_py()
+                        entity_name=entity.__name__,
+                        clock_sync_field_name=clock_sync_field.__name__,
+                        clock_sync_value=clock_column[index].as_py(),
                     ) from error
                 except DataBlockTypeConversionRuntimeError as error:
                     raise DataBlockEntityPackingError(
-                        entity.__name__,
-                        clock_column[index].as_py()
+                        entity_name=entity.__name__,
+                        clock_sync_field_name=clock_sync_field.__name__,
+                        clock_sync_value=clock_column[index].as_py(),
                     ) from error
 
                 # add dependency rows to typed row
@@ -954,7 +958,15 @@ class BaseDataBlock:
                     EntityTypeError,
                     EntityValueError,
                 ) as error:
-                    entity_creation_exceptions.append(error)
+                    # The entity's error names its field and value, but only the data block knows the entity's row
+                    entity_creation_exceptions.append(
+                        DataBlockRowEntityError(
+                            entity_name=entity.__name__,
+                            clock_sync_field_name=clock_sync_field.__name__,
+                            clock_sync_value=clock_column[index].as_py(),
+                            entity_error=error,
+                        )
+                    )
 
                     continue
 

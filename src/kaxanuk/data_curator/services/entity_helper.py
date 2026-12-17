@@ -62,7 +62,7 @@ def detect_field_type_errors(
 
         if field_value is not None:
             errors.append(
-                f"Incorrect {field_name} type, expecting {base_field_type}, got {type(field_value)}"
+                f"Incorrect {field_name} type, expecting {base_field_type}, got {type(field_value)}: {field_value!r}"
             )
         elif not is_nullable:
             errors.append(

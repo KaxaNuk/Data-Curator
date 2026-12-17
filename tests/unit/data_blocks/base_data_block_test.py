@@ -10,7 +10,13 @@ from kaxanuk.data_curator.data_blocks.base_data_block import (
     BaseDataBlock,
     DatedValueField,
 )
-from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
+from kaxanuk.data_curator.data_blocks.fundamentals import (
+    FundamentalDataRow,
+    FundamentalDataRowBalanceSheet,
+    FundamentalDataRowCashFlow,
+    FundamentalDataRowIncomeStatement,
+    FundamentalsDataBlock,
+)
 from kaxanuk.data_curator.data_blocks.market_daily import (
     MarketDailyDataBlock,
     MarketDataDailyRow,
@@ -24,6 +30,7 @@ from kaxanuk.data_curator.exceptions import (
     DataBlockIncorrectPackingStructureError,
     DataBlockRowEntityErrorGroup,
     DataBlockTypeConversionRuntimeError,
+    EntityValueError,
 )
 from .fixtures import entities
 from ..fixtures import entity_tables
@@ -1125,6 +1132,33 @@ class TestPrivatePackEntityHierarchyRows:
                 },
             )
 
+    def test_value_failing_type_conversion_error_names_its_row(
+        self,
+        mini_fundamental_entity_relations,
+        mini_fundamental_entity_tables,
+    ):
+        with pytest.raises(DataBlockEntityPackingError) as error_info:
+            ExampleMiniFundamentalsDataBlock._pack_entity_hierarchy_rows(
+                clock_sync_field=entity_tables.MiniFundamentalRow.filing_date,
+                ordered_entities=mini_fundamental_entity_relations,
+                entity_table_map={
+                    **mini_fundamental_entity_tables,
+                    entity_tables.MiniFundamentalRowBalanceSheet: pyarrow.table({
+                        'assets': [
+                            'not a number',
+                            'not a number',
+                        ],
+                        'cash_and_cash_equivalents': pyarrow.array(
+                            [None, None],
+                            type=pyarrow.float64(),
+                        ),
+                    }),
+                },
+            )
+        expected = "Error packing MiniFundamentalRowBalanceSheet for the row with filing_date 2024-01-30"
+
+        assert str(error_info.value) == expected
+
     def test_missing_value_of_non_nullable_field(self):
         # The row has a value, so it doesn't get packed as None, while missing its non-nullable label
         with pytest.raises(DataBlockEntityMissingValueError):
@@ -1149,6 +1183,32 @@ class TestPrivatePackEntityHierarchyRows:
                 },
             )
 
+    def test_missing_value_error_names_its_row(self):
+        with pytest.raises(DataBlockEntityMissingValueError) as error_info:
+            ExampleLabeledDataBlock._pack_entity_hierarchy_rows(
+                clock_sync_field=entities.ExampleLabeledRow.date,
+                ordered_entities={
+                    entities.ExampleLabeledRow: {},
+                },
+                entity_table_map={
+                    entities.ExampleLabeledRow: pyarrow.table({
+                        'date': [
+                            datetime.date(2024, 1, 30),
+                        ],
+                        'label': pyarrow.array(
+                            [None],
+                            type=pyarrow.string(),
+                        ),
+                        'value': [
+                            1.5,
+                        ],
+                    }),
+                },
+            )
+        expected = "Missing value for non-nullable field ExampleLabeledRow.label for the row with date 2024-01-30"
+
+        assert str(error_info.value) == expected
+
     def test_rows_failing_entity_validation(self):
         # MarketDataDailyRow rejects negative prices
         with pytest.raises(DataBlockRowEntityErrorGroup):
@@ -1168,6 +1228,102 @@ class TestPrivatePackEntityHierarchyRows:
                     }),
                 },
             )
+
+    def test_row_failing_entity_validation_error_names_its_row(self):
+        with pytest.raises(DataBlockRowEntityErrorGroup) as error_info:
+            MarketDailyDataBlock._pack_entity_hierarchy_rows(
+                clock_sync_field=MarketDataDailyRow.date,
+                ordered_entities={
+                    MarketDataDailyRow: {},
+                },
+                entity_table_map={
+                    MarketDataDailyRow: pyarrow.table({
+                        'date': [
+                            datetime.date(2024, 1, 30),
+                            datetime.date(2024, 1, 31),
+                        ],
+                        'close': [
+                            -1.5,
+                            -2.5,
+                        ],
+                    }),
+                },
+            )
+        error_messages = [
+            str(error)
+            for error in error_info.value.exceptions
+        ]
+        expected = [
+            "Negative MarketDataDailyRow.close -1.5 for the row with date 2024-01-30",
+            "Negative MarketDataDailyRow.close -2.5 for the row with date 2024-01-31",
+        ]
+
+        assert error_messages == expected
+
+    def test_row_failing_entity_validation_error_chained_from_entity_error(self):
+        with pytest.raises(DataBlockRowEntityErrorGroup) as error_info:
+            MarketDailyDataBlock._pack_entity_hierarchy_rows(
+                clock_sync_field=MarketDataDailyRow.date,
+                ordered_entities={
+                    MarketDataDailyRow: {},
+                },
+                entity_table_map={
+                    MarketDataDailyRow: pyarrow.table({
+                        'date': [
+                            datetime.date(2024, 1, 30),
+                        ],
+                        'close': [
+                            -1.5,
+                        ],
+                    }),
+                },
+            )
+
+        assert isinstance(
+            error_info.value.exceptions[0].__cause__,
+            EntityValueError,
+        )
+
+    def test_subentity_failing_entity_validation_error_names_its_row(self):
+        # The income statement can't name its row itself, as the filing date keying the row isn't one of its fields
+        with pytest.raises(DataBlockRowEntityErrorGroup) as error_info:
+            FundamentalsDataBlock._pack_entity_hierarchy_rows(
+                clock_sync_field=FundamentalDataRow.filing_date,
+                ordered_entities={
+                    FundamentalDataRowBalanceSheet: {},
+                    FundamentalDataRowCashFlow: {},
+                    FundamentalDataRowIncomeStatement: {},
+                    FundamentalDataRow: {
+                        FundamentalDataRow.balance_sheet: FundamentalDataRowBalanceSheet,
+                        FundamentalDataRow.cash_flow: FundamentalDataRowCashFlow,
+                        FundamentalDataRow.income_statement: FundamentalDataRowIncomeStatement,
+                    },
+                },
+                entity_table_map={
+                    FundamentalDataRow: pyarrow.table({
+                        'filing_date': [
+                            datetime.date(2014, 4, 30),
+                        ],
+                    }),
+                    FundamentalDataRowIncomeStatement: pyarrow.table({
+                        'weighted_average_basic_shares_outstanding': [
+                            -1234567,
+                        ],
+                    }),
+                },
+            )
+        error_messages = [
+            str(error)
+            for error in error_info.value.exceptions
+        ]
+        expected = [
+            " ".join([
+                "Negative FundamentalDataRowIncomeStatement.weighted_average_basic_shares_outstanding -1234567",
+                "for the row with filing_date 2014-04-30",
+            ]),
+        ]
+
+        assert error_messages == expected
 
 
 class TestPrivateResolveBlockEntity:

@@ -17,9 +17,9 @@ class SplitDataRow(BaseDataEntity):
     def __post_init__(self):
         field_type_errors = entity_helper.detect_field_type_errors(self)
         if len(field_type_errors):
-            msg = " ".join([
-                f"Field type errors found in {self.__class__.__name__} for split_date {self.split_date!s}:",
-                "\n\t".join(field_type_errors)
+            msg = "\n\t".join([
+                f"Field type errors found in {self.__class__.__name__}",
+                *field_type_errors,
             ])
 
             raise EntityTypeError(msg)

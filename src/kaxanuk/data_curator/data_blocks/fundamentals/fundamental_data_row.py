@@ -40,26 +40,32 @@ class FundamentalDataRow(BaseDataEntity):
     def __post_init__(self):
         field_type_errors = entity_helper.detect_field_type_errors(self)
         if len(field_type_errors):
-            msg = " ".join([
-                f"Field type errors found in {self.__class__.__name__} for filing_date {self.filing_date!s}:",
-                "\n\t".join(field_type_errors)
+            msg = "\n\t".join([
+                f"Field type errors found in {self.__class__.__name__}",
+                *field_type_errors,
             ])
 
             raise EntityTypeError(msg)
 
         if not CURRENCY_PATTERN.fullmatch(self.reported_currency):
-            msg = f"Incorrect data in {self.__class__.__name__}.reported_currency"
+            msg = " ".join([
+                f"Incorrect {self.__class__.__name__}.reported_currency {self.reported_currency!r},",
+                "expecting an uppercase 3 letter code",
+            ])
 
             raise EntityValueError(msg)
 
         if not FISCAL_YEAR_PATTERN.fullmatch(str(self.fiscal_year)):
-            msg = f"Incorrect data in {self.__class__.__name__}.fiscal_year"
+            msg = f"Incorrect {self.__class__.__name__}.fiscal_year {self.fiscal_year!r}, expecting 4 digits"
 
             raise EntityValueError(msg)
 
         if self.fiscal_period not in FUNDAMENTAL_DATA_ROW_PERIODS:
             possible_periods = ', '.join(FUNDAMENTAL_DATA_ROW_PERIODS)
-            msg = f"Incorrect {self.__class__.__name__}.fiscal_period, expecting one of: {possible_periods}"
+            msg = " ".join([
+                f"Incorrect {self.__class__.__name__}.fiscal_period {self.fiscal_period!r},",
+                f"expecting one of: {possible_periods}",
+            ])
 
             raise EntityValueError(msg)
 

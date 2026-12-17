@@ -52,6 +52,21 @@ class TestDetectFieldTypeErrors:
 
         assert len(module.detect_field_type_errors(instance)) == 2
 
+    # noinspection PyTypeChecker
+    def test_incorrect_type_error_names_its_value(self):
+        instance = SimpleFields(
+            int_field='12',
+            str_field='some string',
+            float_field=34.5,
+            date_field=datetime.date.fromisoformat('2014-07-21'),
+            decimal_field=Decimal('10.1'),
+        )
+        expected = [
+            "Incorrect int_field type, expecting <class 'int'>, got <class 'str'>: '12'",
+        ]
+
+        assert module.detect_field_type_errors(instance) == expected
+
     def test_simple_types_correct(self):
         instance = SimpleFields(
             int_field=12,

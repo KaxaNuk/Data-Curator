@@ -22,9 +22,9 @@ class DividendDataRow(BaseDataEntity):
     def __post_init__(self):
         field_type_errors = entity_helper.detect_field_type_errors(self)
         if len(field_type_errors):
-            msg = " ".join([
-                f"Field type errors found in {self.__class__.__name__} for ex_dividend_date {self.ex_dividend_date!s}:",
-                "\n\t".join(field_type_errors)
+            msg = "\n\t".join([
+                f"Field type errors found in {self.__class__.__name__}",
+                *field_type_errors,
             ])
 
             raise EntityTypeError(msg)
@@ -33,9 +33,6 @@ class DividendDataRow(BaseDataEntity):
             self.dividend is None
             and self.dividend_split_adjusted is None
         ):
-            msg = " ".join([
-                f"{self.__class__.__name__} requires at least one of dividend or dividend_split_adjusted",
-                f"for ex_dividend_date {self.ex_dividend_date!s}",
-            ])
+            msg = f"{self.__class__.__name__} requires at least one of dividend or dividend_split_adjusted"
 
             raise EntityValueError(msg)

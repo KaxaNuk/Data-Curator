@@ -46,9 +46,9 @@ class FundamentalDataRowIncomeStatement(BaseDataEntity):
     def __post_init__(self):
         field_type_errors = entity_helper.detect_field_type_errors(self)
         if len(field_type_errors):
-            msg = " ".join([
-                f"Field type errors found in {self.__class__.__name__}:",
-                "\n\t".join(field_type_errors)
+            msg = "\n\t".join([
+                f"Field type errors found in {self.__class__.__name__}",
+                *field_type_errors,
             ])
 
             raise EntityTypeError(msg)
@@ -62,6 +62,6 @@ class FundamentalDataRowIncomeStatement(BaseDataEntity):
                 field_value is not None
                 and field_value < decimal.Decimal(0)
             ):
-                msg = f"Negative {self.__class__.__name__}.{field_name} detected"
+                msg = f"Negative {self.__class__.__name__}.{field_name} {field_value}"
 
                 raise EntityValueError(msg)

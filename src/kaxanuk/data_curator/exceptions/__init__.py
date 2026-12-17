@@ -94,37 +94,119 @@ class DataBlockEmptyError(DataCuratorError):
 
 
 class DataBlockEntityPackingError(DataCuratorError):
+    """
+    Raised when a data block can't pack one of its entities, like when a value of its row can't be converted.
+
+    Parameters
+    ----------
+    entity_name
+        The name of the entity that couldn't be packed
+    clock_sync_field_name
+        The name of the data block's clock sync field, whose value identifies the row
+    clock_sync_value
+        The row's value of the clock sync field
+    """
+
     def __init__(
         self,
         entity_name: str,
-        clock_sync_value: datetime.date,
+        clock_sync_field_name: str,
+        clock_sync_value: datetime.date | None,
     ):
         self.entity_name = entity_name
+        self.clock_sync_field_name = clock_sync_field_name
         self.clock_sync_value = clock_sync_value
         super().__init__(
-            f"Error during entity packing for {entity_name} @ {clock_sync_value}"
+            f"Error packing {entity_name} for the row with {clock_sync_field_name} {clock_sync_value}"
         )
 
 
 class DataBlockEntityMissingValueError(DataBlockEntityPackingError):
     """
     Raised when packing an entity whose row has data, but no value for one of its non-nullable fields.
+
+    Parameters
+    ----------
+    entity_name
+        The name of the entity that couldn't be packed
+    clock_sync_field_name
+        The name of the data block's clock sync field, whose value identifies the row
+    clock_sync_value
+        The row's value of the clock sync field
+    field_name
+        The name of the field missing its value
     """
 
     def __init__(
         self,
         entity_name: str,
-        clock_sync_value: datetime.date,
+        clock_sync_field_name: str,
+        clock_sync_value: datetime.date | None,
         field_name: str,
     ):
         super().__init__(
             entity_name,
+            clock_sync_field_name,
             clock_sync_value,
         )
         self.field_name = field_name
         # Replace the parent's generic message with one naming the field missing its value
         self.args = (
-            f"Missing value for non-nullable field {entity_name}.{field_name} @ {clock_sync_value}",
+            " ".join([
+                f"Missing value for non-nullable field {entity_name}.{field_name}",
+                f"for the row with {clock_sync_field_name} {clock_sync_value}",
+            ]),
+        )
+
+
+class DataBlockRowEntityError(DataBlockEntityPackingError):
+    """
+    Raised when a row's values fail the checks of one of its entities, naming the row the entity's error lacks.
+
+    The entities making up part of a row, like the statements of a fundamental data row, don't hold the clock sync
+    field identifying the row, so their errors can't name it. It's chained from the entity's error, whose message it
+    repeats with the row at the end of its first line, the summary of the problem, so any lines detailing it, like
+    the ones listing the fields of the wrong type, follow unchanged.
+
+    Parameters
+    ----------
+    entity_name
+        The name of the entity whose checks failed
+    clock_sync_field_name
+        The name of the data block's clock sync field, whose value identifies the row
+    clock_sync_value
+        The row's value of the clock sync field
+    entity_error
+        The error the entity raised
+    """
+
+    def __init__(
+        self,
+        entity_name: str,
+        clock_sync_field_name: str,
+        clock_sync_value: datetime.date | None,
+        entity_error: 'EntityTypeError | EntityValueError',
+    ):
+        super().__init__(
+            entity_name,
+            clock_sync_field_name,
+            clock_sync_value,
+        )
+        # Chained as if raised from the entity's error, as the data block collects it into a group instead
+        self.__cause__ = entity_error
+        # Replace the parent's generic message with the entity's, which names the field and its value
+        entity_message = str(entity_error)
+        (
+            summary,
+            line_break,
+            details,
+        ) = entity_message.partition("\n")
+        self.args = (
+            "".join([
+                f"{summary} for the row with {clock_sync_field_name} {clock_sync_value}",
+                line_break,
+                details,
+            ]),
         )
 
 

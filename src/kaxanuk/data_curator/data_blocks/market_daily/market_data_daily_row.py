@@ -35,9 +35,9 @@ class MarketDataDailyRow(BaseDataEntity):
     def __post_init__(self):
         field_type_errors = entity_helper.detect_field_type_errors(self)
         if len(field_type_errors):
-            msg = " ".join([
-                f"Field type errors found in {self.__class__.__name__} for date {self.date!s}:",
-                "\n\t".join(field_type_errors)
+            msg = "\n\t".join([
+                f"Field type errors found in {self.__class__.__name__}",
+                *field_type_errors,
             ])
 
             raise EntityTypeError(msg)
@@ -52,7 +52,7 @@ class MarketDataDailyRow(BaseDataEntity):
                 field_value is not None
                 and field_value < type(field_value)(0)
             ):
-                msg = f"Negative {self.__class__.__name__}.{field.name} for date {self.date!s}"
+                msg = f"Negative {self.__class__.__name__}.{field.name} {field_value}"
 
                 raise EntityValueError(msg)
 
@@ -70,6 +70,6 @@ class MarketDataDailyRow(BaseDataEntity):
                 and high_value is not None
                 and low_value > high_value
             ):
-                msg = f"{self.__class__.__name__} {low_field} > {high_field} for date {self.date!s}"
+                msg = f"{self.__class__.__name__}.{low_field} {low_value} > {high_field} {high_value}"
 
                 raise EntityValueError(msg)
