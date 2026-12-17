@@ -830,6 +830,120 @@ class TestPackRowsEntitiesFromConsolidatedTable:
         assert result == {}
 
 
+class TestValidateColumnSortedWithoutDuplicates:
+    def test_ascending_values(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+                datetime.date(2024, 1, 2),
+                datetime.date(2024, 1, 3),
+            ])
+        )
+
+        assert result is True
+
+    def test_descending_values(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 3),
+                datetime.date(2024, 1, 2),
+                datetime.date(2024, 1, 1),
+            ]),
+            descending=True,
+        )
+
+        assert result is True
+
+    def test_duplicate_value(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+                datetime.date(2024, 1, 2),
+                datetime.date(2024, 1, 2),
+            ])
+        )
+
+        assert result is False
+
+    def test_empty_column(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array(
+                [],
+                type=pyarrow.date32(),
+            )
+        )
+
+        assert result is True
+
+    def test_null_after_last_value(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+                datetime.date(2024, 1, 2),
+                None,
+            ])
+        )
+
+        assert result is False
+
+    def test_null_between_unordered_values(self):
+        # The comparisons with the null used to be skipped, hiding the 2024-01-05 before 2024-01-03
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+                datetime.date(2024, 1, 5),
+                None,
+                datetime.date(2024, 1, 3),
+            ])
+        )
+
+        assert result is False
+
+    def test_null_in_table_column(self):
+        table = pyarrow.table({
+            'date': [
+                datetime.date(2024, 1, 1),
+                None,
+                datetime.date(2024, 1, 3),
+            ],
+        })
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            table['date']
+        )
+
+        assert result is False
+
+    def test_single_null(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array(
+                [None],
+                type=pyarrow.date32(),
+            )
+        )
+
+        assert result is False
+
+    def test_single_value(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+            ])
+        )
+
+        assert result is True
+
+    def test_unordered_value(self):
+        result = BaseDataBlock.validate_column_sorted_without_duplicates(
+            pyarrow.array([
+                datetime.date(2024, 1, 1),
+                datetime.date(2024, 1, 3),
+                datetime.date(2024, 1, 2),
+            ])
+        )
+
+        assert result is False
+
+
 class TestPrivateCalculateOrderedEntityRelationMap:
     def test_example_entity(self):
         result = BaseDataBlock._calculate_ordered_entity_relation_map(

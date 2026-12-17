@@ -541,7 +541,8 @@ class BaseDataBlock:
         Validate that a column is sorted without duplicate values.
 
         Checks whether the column values are in strictly ascending (default) or
-        strictly descending order with no duplicate values.
+        strictly descending order with no duplicate values. A column with any null
+        value isn't sorted, as nulls can't be ordered.
 
         Parameters
         ----------
@@ -554,6 +555,11 @@ class BaseDataBlock:
         -------
             True if the column is sorted without duplicates, False otherwise.
         """
+        # The comparisons with a null are null, which `all` below skips, hiding any values out of order around them.
+        # Arrow keeps each array's null count, so checking it first adds no measurable cost
+        if column.null_count:
+            return False
+
         if len(column) <= 1:
             return True
 
