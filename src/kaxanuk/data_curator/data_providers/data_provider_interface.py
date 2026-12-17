@@ -40,7 +40,7 @@ class DataProviderInterface(metaclass=abc.ABCMeta):
     the @abc.abstractmethod decorator.
 
     After the abstract method definitions we have some concrete helpers and attributes that can be
-    optionally used inside any method that requires them, or they can be overriden by the implementing
+    optionally used inside any method that requires them, or they can be overridden by the implementing
     class.
     """
 

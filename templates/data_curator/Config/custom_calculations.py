@@ -7,7 +7,7 @@ Each function needs to start with c_ as a prefix, and the rest of the name can b
 long as it's a valid Python function name.
 
 Each function declares as arguments the names of each column it needs as input, which
-are provided to it in our custom DataColumn objects. DataColumn acts as apyarrow.Array wrapper
+are provided to it in our custom DataColumn objects. DataColumn acts as a pyarrow.Array wrapper
 but with neat features like:
 - operator overloading (so you can directly perform arithmetic operations between columns,
 like in pandas)

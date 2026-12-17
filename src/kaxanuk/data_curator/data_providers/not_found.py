@@ -14,7 +14,7 @@ class NotFoundDataProvider(DataProviderInterface):
     """
     Non-functional data provider returned by the extension handler when a data provider is not found.
 
-    Used so Configruation handlers can display the correct error message when a data provider extension was not found.
+    Used so Configuration handlers can display the correct error message when a data provider extension was not found.
     """
 
     @classmethod

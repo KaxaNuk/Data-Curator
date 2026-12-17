@@ -255,7 +255,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DataColumn` related exceptions
 
 ### Changed
-- `DataColumn` divisions involving decimal inputs now output as float64, as any decimal precision was lost in the division anyway and becomes innecessary
+- `DataColumn` divisions involving decimal inputs now output as float64, as any decimal precision was lost in the division anyway and becomes unnecessary
 
 
 ## [0.37] - 2025-04-11
@@ -686,7 +686,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6] - 2024-02-05
 ### Fixed
-- Add blank FundamentalData rows for ommited data (in case of ammendments, missing fundamentals, &c.)
+- Add blank FundamentalData rows for omitted data (in case of amendments, missing fundamentals, &c.)
 
 
 ## [0.5] - 2024-02-04

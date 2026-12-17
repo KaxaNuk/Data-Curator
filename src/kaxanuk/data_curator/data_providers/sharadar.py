@@ -1410,7 +1410,7 @@ class Sharadar(
                 output_column_renames=warning_output_columns_map
             )
             msg = "\n".join([
-                f"{main_identifier} presents irregular (ammended or late) filings.",
+                f"{main_identifier} presents irregular (amended or late) filings.",
                 "Omitting fundamental data for the periods corresponding to the following filings:",
                 discrepancy_output_table
             ])

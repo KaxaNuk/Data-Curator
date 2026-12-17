@@ -728,7 +728,7 @@ class FundamentalDataNoIncomeError(DataCuratorError):
 
 class FundamentalDataNonChronologicalStatementWithoutOriginalDateError(DataCuratorError):
     def __init__(self):
-        msg = "Non-chronological (possible ammendment) statement found without original date"
+        msg = "Non-chronological (possible amendment) statement found without original date"
         super().__init__(msg)
 
 

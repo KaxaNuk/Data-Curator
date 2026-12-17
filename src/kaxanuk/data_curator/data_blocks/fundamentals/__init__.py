@@ -105,7 +105,7 @@ class FundamentalsDataBlock(BaseDataBlock):
                 consolidated_table
             )
         except DataBlockEntityPackingError as error:
-            msg = "Fundametal data processing error"
+            msg = "Fundamental data processing error"
 
             raise EntityProcessingError(msg) from error
 

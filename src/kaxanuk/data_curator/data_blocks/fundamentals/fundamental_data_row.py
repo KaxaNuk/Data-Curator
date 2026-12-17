@@ -48,7 +48,7 @@ class FundamentalDataRow(BaseDataEntity):
             raise EntityTypeError(msg)
 
         if not CURRENCY_PATTERN.fullmatch(self.reported_currency):
-            msg = f"Incorrect data in {self.__class__.__name__}.currency"
+            msg = f"Incorrect data in {self.__class__.__name__}.reported_currency"
 
             raise EntityValueError(msg)
 

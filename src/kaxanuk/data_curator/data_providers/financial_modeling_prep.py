@@ -1087,7 +1087,7 @@ class FinancialModelingPrep(
         else:
             full_income_fundamental_table = consolidated_fundamental_table
 
-        # filter ammendments
+        # filter amendments
         irregular_rows_mask = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
             consolidated_table=full_income_fundamental_table
         )
@@ -1102,7 +1102,7 @@ class FinancialModelingPrep(
                 output_column_renames=warning_output_columns_map
             )
             msg = "\n".join([
-                f"{main_identifier} presents irregular (ammended or late) filings.",
+                f"{main_identifier} presents irregular (amended or late) filings.",
                 "Omitting fundamental data for the periods corresponding to the following filings:",
                 discrepancy_output_table
             ])

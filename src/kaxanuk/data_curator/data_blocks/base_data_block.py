@@ -965,7 +965,7 @@ class BaseDataBlock:
                     dependency_rows[entity].append(row_entity)
 
             if entity_creation_exceptions:
-                msg = f"Entity creation errors occured during data block '{cls.__name__}' packing"
+                msg = f"Entity creation errors occurred during data block '{cls.__name__}' packing"
 
                 raise DataBlockRowEntityErrorGroup(msg, entity_creation_exceptions)
 

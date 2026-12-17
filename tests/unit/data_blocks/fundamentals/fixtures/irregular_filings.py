@@ -5,10 +5,10 @@ import pyarrow
 
 # Define period end dates as keys and filing dates as values
 filings = {
-    "2022-03-31": "2023-05-15", # ammendment
+    "2022-03-31": "2023-05-15", # amendment
     "2022-06-30": "2022-08-12",
-    "2022-09-30": "2023-11-08", # ammendment
-    "2022-12-31": "2024-02-14", # ammendment
+    "2022-09-30": "2023-11-08", # amendment
+    "2022-12-31": "2024-02-14", # amendment
 
     "2023-03-31": "2023-05-10",
     "2023-06-30": "2024-08-09", # late filing
@@ -17,7 +17,7 @@ filings = {
 
     "2024-03-31": "2024-08-14", # late filing
     "2024-06-30": "2024-08-08",
-    "2024-09-30": "2025-11-06", # ammendment
+    "2024-09-30": "2025-11-06", # amendment
     "2024-12-31": "2025-02-12",
 }
 irregular_row_mask = [
@@ -71,7 +71,7 @@ filings_with_none = {
     "2023-05-10": "2023-03-31",
     "2024-05-31": None,     # none should not appear in mask
     "2024-08-08": None,     # none should not appear in mask
-    "2025-11-06": "2024-09-30", # ammendment
+    "2025-11-06": "2024-09-30", # amendment
     "2025-02-12": "2024-12-31",
 }
 net_income_with_none = [

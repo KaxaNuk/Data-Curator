@@ -1969,7 +1969,7 @@ class LsegWorkspace(DataProviderInterface):
             # match the company's fiscal quarter for companies with non-standard fiscal years
             # (e.g., Apple's fiscal year ends in September, so its Q4 maps to calendar Q3).
             ticker_data[ColumnNames.FISCAL_YEAR] = period_end_dates.dt.year.astype(int)
-            #@todo: review a better solution becuase of semmi anual companies
+            #@todo: review a better solution because of semi annual companies
             ticker_data[ColumnNames.FISCAL_PERIOD] = period_end_dates.dt.quarter.apply(
                 lambda q: f'Q{int(q)}'
             )
