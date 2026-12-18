@@ -73,6 +73,12 @@ class ColumnBuilderCustomFunctionNotFoundError(DataCuratorError):
     pass
 
 
+class ColumnBuilderMasterClockRowsError(DataCuratorError):
+    """
+    Raised when the master clock data block has no rows, or any of them has no usable data.
+    """
+
+
 class ColumnBuilderUnavailableEntityFieldError(DataCuratorError):
     pass
 

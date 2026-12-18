@@ -101,11 +101,13 @@ from .financial_modeling_prep_mock import (
     MISMATCHED_FILING_DATES,
     MISMATCHED_PERIOD_ENDS,
     MISSING_CASH_FLOW_STATEMENTS,
+    MISSING_FISCAL_PERIOD,
     MISSING_INCOME_STATEMENT,
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
     NULL_MARKET_DATE,
+    NULL_OPTIONAL_STATEMENT_FILING_DATES,
     PAID_PLAN_API_KEY,
     PLACEHOLDER_FILING_DATES,
     UNKNOWN_SYMBOL,
@@ -143,6 +145,8 @@ ANONYMIZED_DATES_END_DATE = datetime.date(2026, 12, 31)
 RANDOM_WALK_START_DATE = datetime.date(2019, 1, 1)
 RANDOM_SEED = 6534
 
+BALANCE_SHEET_STATEMENT_PATH = '/stable/balance-sheet-statement'
+CASH_FLOW_STATEMENT_PATH = '/stable/cash-flow-statement'
 DIVIDENDS_PATH = '/stable/dividends'
 INCOME_STATEMENT_PATH = '/stable/income-statement'
 MARKET_DATA_DAILY_SPLIT_ADJUSTED_PATH = '/stable/historical-price-eod/full'
@@ -154,8 +158,8 @@ MARKET_DATA_PATHS = frozenset({
 })
 SPLITS_PATH = '/stable/splits'
 STATEMENT_PATHS = frozenset({
-    '/stable/balance-sheet-statement',
-    '/stable/cash-flow-statement',
+    BALANCE_SHEET_STATEMENT_PATH,
+    CASH_FLOW_STATEMENT_PATH,
     INCOME_STATEMENT_PATH,
 })
 TRIMMED_PATHS = STATEMENT_PATHS | MARKET_DATA_PATHS | {
@@ -337,6 +341,34 @@ class RecordDerivations:
         The records, without the latest one
         """
         return records[1:]
+
+    @staticmethod
+    def null_every_record_field(
+        records: list[ResponseRecord],
+        *,
+        field_name: str,
+    ) -> list[ResponseRecord]:
+        """
+        Null a field of every record, the way the web service writes its missing values.
+
+        Parameters
+        ----------
+        records
+            The records of a response
+        field_name
+            The name of the field nulled
+
+        Returns
+        -------
+        The records, with the field null in all of them
+        """
+        return [
+            {
+                **record,
+                field_name: None,
+            }
+            for record in records
+        ]
 
     @staticmethod
     def null_latest_record_field(
@@ -880,6 +912,25 @@ SESSION_RECIPES = {
         kept_records_end_date=datetime.date(1990, 12, 31),
         kept_records_start_date=datetime.date(1985, 1, 1),
     ),
+    # derived, as no company's statements of the same filing were found to have different fiscal periods: MSFT's
+    # quarterly statements of 2023, with the latest income statement's fiscal period null
+    MISSING_FISCAL_PERIOD.name: SessionRecipe.for_edge_case(
+        MISSING_FISCAL_PERIOD,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='MSFT',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2023, 12, 31),
+        kept_records_start_date=datetime.date(2023, 1, 1),
+        record_derivations={
+            INCOME_STATEMENT_PATH: functools.partial(
+                RecordDerivations.null_latest_record_field,
+                field_name='period',
+            ),
+        },
+    ),
     # derived, as the only company found with filings missing their income statement has none at all: MSFT's quarterly
     # statements of 2023, without the latest income statement
     MISSING_INCOME_STATEMENT.name: SessionRecipe.for_edge_case(
@@ -959,6 +1010,29 @@ SESSION_RECIPES = {
             MARKET_DATA_DAILY_UNADJUSTED_PATH: functools.partial(
                 RecordDerivations.null_latest_record_field,
                 field_name='date',
+            ),
+        },
+    ),
+    # derived, as no company's statements without a filing date were found to have a dated income statement: MSFT's
+    # quarterly statements of 2023, with the filing dates of its balance sheets and its latest cash flow statement null
+    NULL_OPTIONAL_STATEMENT_FILING_DATES.name: SessionRecipe.for_edge_case(
+        NULL_OPTIONAL_STATEMENT_FILING_DATES,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='MSFT',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2023, 12, 31),
+        kept_records_start_date=datetime.date(2023, 1, 1),
+        record_derivations={
+            BALANCE_SHEET_STATEMENT_PATH: functools.partial(
+                RecordDerivations.null_every_record_field,
+                field_name='filingDate',
+            ),
+            CASH_FLOW_STATEMENT_PATH: functools.partial(
+                RecordDerivations.null_latest_record_field,
+                field_name='filingDate',
             ),
         },
     ),

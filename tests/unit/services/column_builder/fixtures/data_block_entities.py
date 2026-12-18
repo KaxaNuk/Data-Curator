@@ -2,6 +2,7 @@
 Main entities of the built-in data blocks and of the intraday market data block, for the ColumnBuilder tests.
 """
 
+import dataclasses
 import datetime
 import decimal
 
@@ -9,6 +10,11 @@ from kaxanuk.data_curator import ReferencePeriods
 from kaxanuk.data_curator.data_blocks.dividends import (
     DividendData,
     DividendDataRow,
+)
+from kaxanuk.data_curator.data_blocks.fundamentals import (
+    FundamentalData,
+    FundamentalDataRow,
+    FundamentalDataRowIncomeStatement,
 )
 from kaxanuk.data_curator.data_blocks.market_daily import (
     MarketData,
@@ -73,6 +79,44 @@ DIVIDEND_DATA = DividendData(
             dividend=decimal.Decimal('0.25'),
             dividend_split_adjusted=decimal.Decimal('0.25'),
         ),
+    },
+)
+# A usable filing, followed by two emptied ones: one whose period is known, and one with only its filing date
+FUNDAMENTAL_DATA_WITH_EMPTIED_ROWS = FundamentalData(
+    main_identifier=MarketInstrumentIdentifier('TEST'),
+    clock_spec=ClockSpec(
+        reference_period=ReferencePeriods.MONTH,
+        periods_per_row=3,
+    ),
+    rows={
+        '2023-10-31': FundamentalDataRow(
+            accepted_date=None,
+            balance_sheet=None,
+            cash_flow=None,
+            filing_date=datetime.date(2023, 10, 31),
+            fiscal_period='Q3',
+            fiscal_year=2023,
+            income_statement=FundamentalDataRowIncomeStatement(
+                **dict.fromkeys(
+                    field.name
+                    for field in dataclasses.fields(FundamentalDataRowIncomeStatement)
+                )
+            ),
+            period_end_date=datetime.date(2023, 9, 30),
+            reported_currency='USD',
+        ),
+        '2024-01-29': FundamentalDataRow(
+            accepted_date=None,
+            balance_sheet=None,
+            cash_flow=None,
+            filing_date=datetime.date(2024, 1, 29),
+            fiscal_period='Q4',
+            fiscal_year=2023,
+            income_statement=None,
+            period_end_date=datetime.date(2023, 12, 31),
+            reported_currency='USD',
+        ),
+        '2024-01-30': None,
     },
 )
 # Hourly bars in the exchange's local time, around MARKET_DATA's single day, which is DIVIDEND_DATA's ex-dividend date

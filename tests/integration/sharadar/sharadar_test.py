@@ -13,6 +13,7 @@ The tests exercise the public surface of the provider:
 """
 
 import datetime
+import logging
 
 import pytest
 
@@ -86,6 +87,61 @@ def initialized_provider(
     provider.initialize(configuration=configuration)
 
     return provider
+
+
+@pytest.fixture
+def create_provider_with_altered_filings(
+    configuration: Configuration,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    Return a function creating an initialized provider, after altering the fundamentals records of some filing dates.
+    """
+    income_statement_tags = [
+        (
+            field_mapping
+            if isinstance(field_mapping, str)
+            else field_mapping.tags[0]
+        )
+        for (field, field_mapping) in (
+            Sharadar._fundamental_data_endpoint_map[Sharadar.Endpoints.FUNDAMENTALS].items()
+        )
+        if field.__objclass__ is FundamentalDataRowIncomeStatement
+    ]
+
+    def create_provider(
+        *,
+        emptied_filing_dates: set[str],
+        changed_filing_dates: dict[str, str] | None = None,
+    ) -> Sharadar:
+        records = [
+            {
+                **record,
+                'date': (changed_filing_dates or {}).get(record['date'], record['date']),
+                **(
+                    dict.fromkeys(income_statement_tags)
+                    if record['date'] in emptied_filing_dates
+                    else {}
+                ),
+            }
+            for record in sharadar_client_mock._TABLE_RECORDS['fundamentals']
+        ]
+        monkeypatch.setitem(
+            sharadar_client_mock._TABLE_RECORDS,
+            'fundamentals',
+            records,
+        )
+        monkeypatch.setattr(
+            Sharadar,
+            '_sharadar_client',
+            sharadar_client_mock.SharadarClient,
+        )
+        altered_provider = Sharadar(api_key=TEST_API_KEY)
+        altered_provider.initialize(configuration=configuration)
+
+        return altered_provider
+
+    return create_provider
 
 
 class TestValidateApiKey:
@@ -250,6 +306,125 @@ class TestGetFundamentalData:
         )
 
         assert len(result.rows) == 0
+
+    def test_filing_without_income_statement_is_emptied(
+        self,
+        create_provider_with_altered_filings,
+        configuration: Configuration,
+    ) -> None:
+        altered_provider = create_provider_with_altered_filings(emptied_filing_dates={'2024-08-28'})
+        result = altered_provider.get_data_block_data(
+            main_identifier=EQUITY_IDENTIFIER,
+            data_block=FundamentalsDataBlock,
+            configuration=configuration,
+        )
+        emptied_periods = {
+            filing_date: (
+                row.fiscal_year,
+                row.fiscal_period,
+                row.balance_sheet,
+                row.cash_flow,
+            )
+            for (filing_date, row) in result.rows.items()
+            if row.income_statement is None
+        }
+
+        assert emptied_periods == {'2024-08-28': (2025, 'Q2', None, None)}
+
+    def test_filing_without_income_statement_keeps_the_other_filings(
+        self,
+        initialized_provider: Sharadar,
+        create_provider_with_altered_filings,
+        configuration: Configuration,
+    ) -> None:
+        complete_data = initialized_provider.get_data_block_data(
+            main_identifier=EQUITY_IDENTIFIER,
+            data_block=FundamentalsDataBlock,
+            configuration=configuration,
+        )
+        altered_provider = create_provider_with_altered_filings(emptied_filing_dates={'2024-08-28'})
+        result = altered_provider.get_data_block_data(
+            main_identifier=EQUITY_IDENTIFIER,
+            data_block=FundamentalsDataBlock,
+            configuration=configuration,
+        )
+        changed_filing_dates = [
+            filing_date
+            for (filing_date, row) in complete_data.rows.items()
+            if result.rows.get(filing_date) != row
+        ]
+
+        assert changed_filing_dates == ['2024-08-28']
+
+    def test_filing_without_income_statement_is_logged_as_error(
+        self,
+        create_provider_with_altered_filings,
+        configuration: Configuration,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        altered_provider = create_provider_with_altered_filings(emptied_filing_dates={'2024-08-28'})
+        with caplog.at_level(logging.ERROR):
+            altered_provider.get_data_block_data(
+                main_identifier=EQUITY_IDENTIFIER,
+                data_block=FundamentalsDataBlock,
+                configuration=configuration,
+            )
+        error_messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.ERROR
+            and '2024-08-28|' in record.getMessage()
+        ]
+
+        assert len(error_messages) == 1
+
+    def test_late_filing_of_an_earlier_period_follows_the_emptied_one(
+        self,
+        create_provider_with_altered_filings,
+        configuration: Configuration,
+    ) -> None:
+        # the first quarter's filing, usually published on 2024-05-29, has the only usable data of the two
+        altered_provider = create_provider_with_altered_filings(
+            emptied_filing_dates={'2024-08-28'},
+            changed_filing_dates={'2024-05-29': '2024-09-03'},
+        )
+        result = altered_provider.get_data_block_data(
+            main_identifier=EQUITY_IDENTIFIER,
+            data_block=FundamentalsDataBlock,
+            configuration=configuration,
+        )
+        periods = {
+            filing_date: (
+                row.fiscal_period,
+                row.income_statement is not None,
+            )
+            for (filing_date, row) in result.rows.items()
+            if filing_date in ('2024-08-28', '2024-09-03')
+        }
+
+        assert periods == {
+            '2024-08-28': ('Q2', False),
+            '2024-09-03': ('Q1', True),
+        }
+
+    def test_filings_all_without_income_statements_return_no_rows(
+        self,
+        create_provider_with_altered_filings,
+        configuration: Configuration,
+    ) -> None:
+        altered_provider = create_provider_with_altered_filings(
+            emptied_filing_dates={
+                record['date']
+                for record in sharadar_client_mock._TABLE_RECORDS['fundamentals']
+            },
+        )
+        result = altered_provider.get_data_block_data(
+            main_identifier=EQUITY_IDENTIFIER,
+            data_block=FundamentalsDataBlock,
+            configuration=configuration,
+        )
+
+        assert result.rows == {}
 
 
 class TestGetDividendData:

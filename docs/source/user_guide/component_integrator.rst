@@ -325,6 +325,7 @@ Each output row is then one of the intraday bars, whose ``clock_spec`` the provi
 
 Keep in mind that:
 
+- As all the output gets synced to the master clock, an identifier is skipped with a logged error when the master clock data block has no rows for it, or when any of them has no usable data. Those are the rows that are ``None``, unless the data block overrides ``is_emptied_row``, like ``FundamentalsDataBlock``, whose rows without an income statement have no usable data either.
 - The built-in calculations assume daily rows: their windows count rows, like the 21 rows of ``c_simple_moving_average_21d_close_dividend_and_split_adjusted``, and the annualized ones assume 252 rows per year, so their results mean something else on intraday bars, unlike those of your own custom calculations.
 - ``InMemoryOutput.export_dataframe`` takes the name of the column to index the rows by, which needs to be the master clock's column, e.g. ``export_dataframe('mi_timestamp')`` for a data block with the ``mi`` prefix whose clock sync field is ``timestamp``.
 - In markets trading overnight, the local times repeat during the hour when the clocks go back at the end of daylight saving time, which the master clock rejects, as its timestamps need to be strictly increasing.

@@ -32,6 +32,7 @@ from kaxanuk.data_curator.exceptions import (
     ColumnBuilderCircularDependenciesError,
     ColumnBuilderClockError,
     ColumnBuilderCustomFunctionNotFoundError,
+    ColumnBuilderMasterClockRowsError,
     ColumnBuilderUnavailableEntityFieldError,
     ColumnBuilderUninitializedError,
     DataColumnParameterError,
@@ -174,16 +175,21 @@ class ColumnBuilder:
             raise InjectedDependencyError(msg)
 
         master_clock_entity = data_block_entities[master_clock_data_block]
+        master_clock_rows = self._get_entity_rows(
+            master_clock_entity,
+            master_clock_data_block.rows_field,
+        )
+        self._validate_master_clock_rows(
+            master_clock_data_block,
+            master_clock_rows,
+        )
         self._master_clock_column = self._build_master_clock_column(
             clock_spec=self._get_entity_clock_spec(
                 master_clock_entity,
                 master_clock_data_block.clock_spec_field,
             ),
             data_block=master_clock_data_block,
-            rows=self._get_entity_rows(
-                master_clock_entity,
-                master_clock_data_block.rows_field,
-            ),
+            rows=master_clock_rows,
         )
 
         # Each data block's rows keep their own scale, with the clocks that sync them to the master clock. The data
@@ -1631,6 +1637,46 @@ class ColumnBuilder:
             ])
 
             raise InjectedDependencyError(msg)
+
+    @staticmethod
+    def _validate_master_clock_rows(
+        data_block: type[BaseDataBlock],
+        rows: DataRows,
+    ) -> None:
+        """
+        Validate that the master clock data block has rows, and that all of them have usable data.
+
+        Every other data block gets synced to them, so a single one without usable data casts doubt on all the output.
+        The data providers don't know which data block is the master clock one, so they can't check it themselves.
+
+        Parameters
+        ----------
+        data_block
+            The master clock data block
+        rows
+            The rows of the master clock data block's main entity, keyed by their clock sync values
+
+        Raises
+        ------
+        ColumnBuilderMasterClockRowsError
+        """
+        if len(rows) < 1:
+            msg = f"{data_block.__name__} has no rows"
+
+            raise ColumnBuilderMasterClockRowsError(msg)
+
+        emptied_row_keys = [
+            key
+            for (key, row) in rows.items()
+            if data_block.is_emptied_row(row)
+        ]
+        if len(emptied_row_keys) > 0:
+            msg = " ".join([
+                f"{data_block.__name__} has no usable data for:",
+                ", ".join(emptied_row_keys),
+            ])
+
+            raise ColumnBuilderMasterClockRowsError(msg)
 
     @staticmethod
     def _validate_reserved_prefixes(

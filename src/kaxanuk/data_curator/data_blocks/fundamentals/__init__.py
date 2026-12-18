@@ -9,6 +9,7 @@ __all__ = [
 
 
 import datetime
+import functools
 import itertools
 import typing
 
@@ -210,7 +211,8 @@ class FundamentalsDataBlock(BaseDataBlock):
         Find the rows of the filings with several period end dates for the same fiscal period.
 
         The statements of a filing that disagree on when its fiscal period ended get a row for each date, and nothing in
-        them tells which date is the right one. The filings of several fiscal periods on the same day aren't included.
+        them tells which date is the right one. The filings of several fiscal periods on the same day aren't included,
+        nor the ones without a known fiscal period, as nothing tells whether they're for the same one.
 
         Parameters
         ----------
@@ -230,10 +232,12 @@ class FundamentalsDataBlock(BaseDataBlock):
 
             return None
 
+        fiscal_period_column_name = cls.get_field_qualified_name(FundamentalDataRow.fiscal_period)
+        fiscal_year_column_name = cls.get_field_qualified_name(FundamentalDataRow.fiscal_year)
         period_column_names = [
             filing_date_column_name,
-            cls.get_field_qualified_name(FundamentalDataRow.fiscal_year),
-            cls.get_field_qualified_name(FundamentalDataRow.fiscal_period),
+            fiscal_year_column_name,
+            fiscal_period_column_name,
         ]
         period_end_date_column_name = cls.get_field_qualified_name(FundamentalDataRow.period_end_date)
         row_position_column_name = 'row_position'
@@ -262,10 +266,17 @@ class FundamentalsDataBlock(BaseDataBlock):
                 ),
             ])
         )
+        known_periods_mask = pyarrow.compute.and_(
+            filed_periods_table[fiscal_year_column_name].is_valid(),
+            filed_periods_table[fiscal_period_column_name].is_valid(),
+        )
         mismatched_periods_table = filed_periods_table.filter(
-            pyarrow.compute.greater(
-                filed_periods_table[f'{period_end_date_column_name}_count_distinct'],
-                1,
+            pyarrow.compute.and_(
+                known_periods_mask,
+                pyarrow.compute.greater(
+                    filed_periods_table[f'{period_end_date_column_name}_count_distinct'],
+                    1,
+                ),
             )
         )
         if mismatched_periods_table.num_rows == 0:
@@ -277,6 +288,46 @@ class FundamentalsDataBlock(BaseDataBlock):
                 mismatched_periods_table[f'{row_position_column_name}_list']
             ),
         )
+
+    @staticmethod
+    def find_consolidated_table_missing_income_statement_rows(
+        consolidated_table: ConsolidatedFieldsTable,
+        /,
+    ) -> pyarrow.BooleanArray | None:
+        """
+        Find the rows without any income statement value.
+
+        `FundamentalDataRow` accepts a row without any statements, so the data providers need to find these rows to log
+        them, and to empty their other statements, which need an income statement.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+
+        Returns
+        -------
+        The mask of the rows whose income statement columns are all null, which are all the rows of a table without
+        income statement columns, or None if there aren't any
+        """
+        income_statement_column_prefix = f'{FundamentalDataRowIncomeStatement.__name__}.'
+        mask = functools.reduce(
+            pyarrow.compute.and_,
+            [
+                consolidated_table[column_name].is_null().combine_chunks()
+                for column_name in consolidated_table.column_names
+                if column_name.startswith(income_statement_column_prefix)
+            ],
+            pyarrow.array(
+                [True] * consolidated_table.num_rows,
+                type=pyarrow.bool_(),
+            ),
+        )
+        if not pyarrow.compute.any(mask).as_py():
+
+            return None
+
+        return mask
 
     @classmethod
     def find_consolidated_table_row_span_months(
@@ -352,6 +403,51 @@ class FundamentalsDataBlock(BaseDataBlock):
         resort_order = pyarrow.compute.sort_indices(sort_indices)
 
         return sorted_superseded_mask.take(resort_order)
+
+    @staticmethod
+    def get_consolidated_table_filing_column_names(
+        consolidated_table: ConsolidatedFieldsTable,
+        /,
+    ) -> list[str]:
+        """
+        Get the names of the columns describing the filings, which aren't of any of their statements.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+
+        Returns
+        -------
+        The names of the table's columns corresponding to the fields of `FundamentalDataRow`
+        """
+        return [
+            column_name
+            for column_name in consolidated_table.column_names
+            if column_name.startswith(f'{FundamentalDataRow.__name__}.')
+        ]
+
+    @staticmethod
+    def is_emptied_row(
+        row: FundamentalDataRow | None,
+        /,
+    ) -> bool:
+        """
+        Tell whether a filing has no usable data, which is the case of all the ones without an income statement.
+
+        Parameters
+        ----------
+        row
+            The fundamental data row, or None for the filings with only their filing date
+
+        Returns
+        -------
+        Whether the filing has no usable data
+        """
+        return (
+            row is None
+            or row.income_statement is None
+        )
 
     @staticmethod
     def _find_irregular_filing_rows(

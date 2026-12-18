@@ -53,8 +53,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderFatalError,
     DataProviderGatewayTimeoutError,
     DataProviderMissingKeyError,
-    DataProviderMultiEndpointCommonDataDiscrepancyError,
-    DataProviderMultiEndpointCommonDataOrderError,
+    DataProviderMultiEndpointNullColumnsError,
     DataProviderOverloadError,
     DataProviderRateLimitError,
     DataProviderServerError,
@@ -63,6 +62,7 @@ from kaxanuk.data_curator.exceptions import (
     DataProviderTooManyTickersError,
     IdentifierNotFoundError,
 )
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.data_column import ReferencePeriods
 from kaxanuk.data_curator.services.data_provider_toolkit import (
     DataBlockEndpointTagMap,
@@ -1935,6 +1935,12 @@ class LsegWorkspace(DataProviderInterface):
             bulk_data[ColumnNames.INSTRUMENT] == ticker
         ].copy()
 
+        # Ignore the records that hold nothing but their ticker
+        ticker_data = ticker_data.dropna(
+            how='all',
+            subset=ticker_data.columns.drop(ColumnNames.INSTRUMENT),
+        )
+
         if ticker_data.empty:
             return ticker_data
 
@@ -1955,23 +1961,16 @@ class LsegWorkspace(DataProviderInterface):
             )
             ticker_data[ColumnNames.PERIOD_END_DATE] = period_end_dates.dt.date
 
-            # Drop rows with invalid period_end_date before deriving fiscal fields
-            # This prevents None fiscal_period values which cause entity validation errors
-            valid_period_mask = period_end_dates.notna()
-            ticker_data = ticker_data[valid_period_mask].copy()
-            period_end_dates = period_end_dates[valid_period_mask]
-
-            if ticker_data.empty:
-                return ticker_data
-
-            # Derive fiscal_year and fiscal_period from Period End Date.
+            # Derive fiscal_year and fiscal_period from Period End Date, leaving them null for the filings without one,
+            # which get_fundamental_data logs and empties.
             # Note: This uses the calendar quarter of the period end date, which may not
             # match the company's fiscal quarter for companies with non-standard fiscal years
             # (e.g., Apple's fiscal year ends in September, so its Q4 maps to calendar Q3).
-            ticker_data[ColumnNames.FISCAL_YEAR] = period_end_dates.dt.year.astype(int)
+            ticker_data[ColumnNames.FISCAL_YEAR] = period_end_dates.dt.year.astype('Int64')
             #@todo: review a better solution because of semi annual companies
-            ticker_data[ColumnNames.FISCAL_PERIOD] = period_end_dates.dt.quarter.apply(
-                lambda q: f'Q{int(q)}'
+            ticker_data[ColumnNames.FISCAL_PERIOD] = period_end_dates.dt.quarter.map(
+                lambda q: f'Q{int(q)}',
+                na_action='ignore',
             )
 
             # Use currency from CF_CURR field (fetched separately)
@@ -1980,14 +1979,12 @@ class LsegWorkspace(DataProviderInterface):
                 cls.DEFAULT_CURRENCY
             )
 
-        # Deduplicate by Period End Date (the natural quarterly identifier).
-        # Sort so that rows WITH a real filing date come first (na_position='last'),
-        # then by most recent filing date, so drop_duplicates(keep='first')
-        # preserves the best row for each quarter.
-        # This avoids dropping quarters that lack Original Announcement Date
-        # (common for older data from LSEG).
         if ColumnNames.PERIOD_END_DATE in ticker_data.columns:
-            ticker_data = ticker_data.dropna(subset=[ColumnNames.PERIOD_END_DATE])
+            # Merging the field batches can repeat a filing, but only its exact copies get dropped here, as
+            # get_fundamental_data logs all the other filings it omits
+            if ticker_data[ColumnNames.PERIOD_END_DATE].duplicated().any():
+                ticker_data = ticker_data.drop_duplicates()
+
             ticker_data = ticker_data.sort_values(
                 by=[
                     ColumnNames.PERIOD_END_DATE,
@@ -1995,10 +1992,6 @@ class LsegWorkspace(DataProviderInterface):
                 ],
                 ascending=[False, False],
                 na_position='last',
-            )
-            ticker_data = ticker_data.drop_duplicates(
-                subset=[ColumnNames.PERIOD_END_DATE],
-                keep='first',
             )
 
         return ticker_data
@@ -3506,63 +3499,204 @@ class LsegWorkspace(DataProviderInterface):
             logger.warning("%s fundamental data endpoints returned no data", main_identifier)
             return empty_fundamental_data
 
+        # All the statements come from a single endpoint, so there can't be discrepancies between them
         try:
-            consolidated_fundamental_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
+            consolidated_fundamental_table = DataProviderToolkit.consolidate_processed_endpoint_tables(
                 processed_endpoint_tables=processed_endpoint_tables,
-                table_merge_fields=[
-                    FundamentalsDataBlock.clock_sync_field,
-                    FundamentalDataRow.period_end_date,
-                ],
-                predominant_order_descending=True,
+                table_merge_fields=[],
                 data_block=FundamentalsDataBlock,
             )
-        except DataProviderMultiEndpointCommonDataOrderError:
+        except DataProviderMultiEndpointNullColumnsError as error:
+            endpoint = self.Endpoints.FUNDAMENTAL_DATA
+            provider_tags = [
+                DataProviderToolkit.get_provider_tag_for_entity_column(
+                    data_block=FundamentalsDataBlock,
+                    endpoint=endpoint,
+                    endpoint_field_map=self._fundamental_data_endpoint_map,
+                    entity_column_name=entity_column_name,
+                )
+                for entity_column_name in error.null_type_columns[endpoint]
+            ]
             logger.error(
-                "%s fundamental data endpoints have inconsistent filing_date order, "
-                "omitting its fundamental data",
-                main_identifier
+                "%s fundamental data endpoints returned all-null columns,\n"
+                "omitting its fundamental data. Affected tags per endpoint: \n%s: %s",
+                main_identifier,
+                endpoint.value,
+                ', '.join(provider_tags)
             )
             return empty_fundamental_data
-        except DataProviderMultiEndpointCommonDataDiscrepancyError as error:
-            discrepancy_output_table = DataProviderToolkit.format_endpoint_discrepancy_table_for_output(
-                data_block=FundamentalsDataBlock,
-                discrepancy_table=error.discrepancies_table,
-                endpoints_enum=self.Endpoints,
-                endpoint_field_map=self._fundamental_data_endpoint_map,
+
+        filing_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalsDataBlock.clock_sync_field
+        )
+        period_end_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalDataRow.period_end_date
+        )
+        consolidated_fundamental_table = consolidated_fundamental_table.sort_by([
+            (filing_date_column_name, 'ascending'),
+            (period_end_date_column_name, 'ascending'),
+        ])
+
+        missing_filing_date_rows_mask = (
+            consolidated_fundamental_table[filing_date_column_name]
+            .is_null()
+            .combine_chunks()
+        )
+        if pyarrow.compute.any(missing_filing_date_rows_mask).as_py():
+            undated_filings_output_table = self._format_filings_for_output(
+                consolidated_fundamental_table,
+                rows_mask=missing_filing_date_rows_mask,
             )
+            undated_filings_missing_income_statement_mask = (
+                FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(
+                    consolidated_fundamental_table.filter(missing_filing_date_rows_mask)
+                )
+            )
+            # There's no known date to empty a row on, so dropping only the filings with an income statement would show
+            # older figures as the latest available ones at the time
+            if (
+                undated_filings_missing_income_statement_mask is None
+                or not pyarrow.compute.all(undated_filings_missing_income_statement_mask).as_py()
+            ):
+                logger.error(
+                    "%s has filings without a readable filing date,\n"
+                    "omitting its fundamental data. Filings without a filing date:\n%s",
+                    main_identifier,
+                    undated_filings_output_table,
+                )
+
+                return empty_fundamental_data
+
+            # The balance sheets and cash flows are optional, so the ones without an income statement only lose theirs
             logger.error(
-                "%s fundamental data endpoints present discrepancies between common columns: "
-                "%s. Omitting fundamental data for the dates corresponding to the following discrepancies:\n%s",
+                "%s has balance sheets or cash flows with neither a readable filing date nor an income statement.\n"
+                "Omitting the balance sheet and cash flow statements of the following filings:\n%s",
                 main_identifier,
-                ', '.join(error.discrepant_columns),
-                discrepancy_output_table
+                undated_filings_output_table,
             )
-            # Drop conflicting rows and retry
-            no_discrepancy_processed_tables = DataProviderToolkit.drop_discrepant_processed_endpoint_tables_rows(
-                discrepancy_table=error.discrepancies_table,
-                processed_endpoint_tables=processed_endpoint_tables,
-                key_column_names=error.key_column_names,
-            )
-            consolidated_fundamental_table_descending = DataProviderToolkit.consolidate_processed_endpoint_tables(
-                processed_endpoint_tables=no_discrepancy_processed_tables,
-                table_merge_fields=[
-                    FundamentalsDataBlock.clock_sync_field,
-                    FundamentalDataRow.period_end_date,
-                ],
-                predominant_order_descending=True,
-                data_block=FundamentalsDataBlock,
+            consolidated_fundamental_table = consolidated_fundamental_table.filter(
+                pyarrow.compute.invert(missing_filing_date_rows_mask)
             )
 
-        # Reverse to ascending order
-        consolidated_fundamental_table = consolidated_fundamental_table_descending[::-1]
+            if consolidated_fundamental_table.num_rows == 0:
+                return empty_fundamental_data
 
-        # Filter irregular filing rows (amendments, restatements)
+        # Merging the field batches of a period filed several times combines the values of its filings, so when a filing
+        # has several versions, nothing tells which one is right. Only the first is kept, and it gets emptied
+        row_positions = arrow_compute.build_range_array(range(consolidated_fundamental_table.num_rows))
+        filing_versions_table = (
+            consolidated_fundamental_table
+            .select([
+                filing_date_column_name,
+                period_end_date_column_name,
+            ])
+            .append_column('row_position', row_positions)
+            .group_by([
+                filing_date_column_name,
+                period_end_date_column_name,
+            ])
+            .aggregate([
+                ('row_position', 'count'),
+                ('row_position', 'min'),
+            ])
+        )
+        first_versions_mask = pyarrow.compute.is_in(
+            row_positions,
+            value_set=filing_versions_table['row_position_min'],
+        )
+        several_versions_rows_mask = pyarrow.compute.is_in(
+            row_positions,
+            value_set=filing_versions_table['row_position_min'].filter(
+                pyarrow.compute.greater(filing_versions_table['row_position_count'], 1)
+            ),
+        ).filter(first_versions_mask)
+        consolidated_fundamental_table = consolidated_fundamental_table.filter(first_versions_mask)
+
+        # Find the filings with unusable data, each one by its first problem
+        missing_period_end_rows_mask = (
+            consolidated_fundamental_table[period_end_date_column_name]
+            .is_null()
+            .combine_chunks()
+        )
+        no_rows_mask = pyarrow.array(
+            [False] * consolidated_fundamental_table.num_rows,
+            type=pyarrow.bool_(),
+        )
+        missing_income_statement_rows_mask = (
+            FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(
+                consolidated_fundamental_table
+            )
+        )
+        emptied_rows_mask = no_rows_mask
+        for (problem, problem_rows_mask) in (
+            ("filings without a readable period end date", missing_period_end_rows_mask),
+            ("filings with several versions of their values", several_versions_rows_mask),
+            (
+                "filings without an income statement",
+                (
+                    no_rows_mask
+                    if missing_income_statement_rows_mask is None
+                    else missing_income_statement_rows_mask
+                ),
+            ),
+        ):
+            new_rows_mask = pyarrow.compute.and_not(
+                problem_rows_mask,
+                emptied_rows_mask,
+            )
+            if not pyarrow.compute.any(new_rows_mask).as_py():
+                continue
+
+            logger.error(
+                "%s has %s.\n"
+                "Omitting fundamental data for the following filings, leaving it blank until the next filing:\n%s",
+                main_identifier,
+                problem,
+                self._format_filings_for_output(
+                    consolidated_fundamental_table,
+                    rows_mask=new_rows_mask,
+                )
+            )
+            emptied_rows_mask = pyarrow.compute.or_(
+                emptied_rows_mask,
+                new_rows_mask,
+            )
+
+        if pyarrow.compute.all(emptied_rows_mask).as_py():
+            return empty_fundamental_data
+
+        if pyarrow.compute.any(emptied_rows_mask).as_py():
+            # The emptied filings keep the columns describing them, except for the ones without a period end date,
+            # which only keep their filing date, as their fiscal period isn't known either
+            consolidated_fundamental_table = DataProviderToolkit.empty_table_rows(
+                DataProviderToolkit.empty_table_rows(
+                    consolidated_fundamental_table,
+                    emptied_rows_mask=emptied_rows_mask,
+                    kept_column_names=FundamentalsDataBlock.get_consolidated_table_filing_column_names(
+                        consolidated_fundamental_table
+                    ),
+                ),
+                emptied_rows_mask=missing_period_end_rows_mask,
+                kept_column_names=[filing_date_column_name],
+            )
+
         irregular_rows_mask = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
-            consolidated_table=consolidated_fundamental_table
+            consolidated_table=consolidated_fundamental_table,
+            emptied_rows_mask=emptied_rows_mask,
         )
         if irregular_rows_mask is not None:
-            regular_rows_mask = pyarrow.compute.invert(irregular_rows_mask)
-            consolidated_fundamental_table = consolidated_fundamental_table.filter(regular_rows_mask)
+            logger.warning(
+                "%s presents irregular (amended or late) filings.\n"
+                "Omitting fundamental data for the periods corresponding to the following filings:\n%s",
+                main_identifier,
+                self._format_filings_for_output(
+                    consolidated_fundamental_table,
+                    rows_mask=irregular_rows_mask,
+                )
+            )
+            consolidated_fundamental_table = consolidated_fundamental_table.filter(
+                pyarrow.compute.invert(irregular_rows_mask)
+            )
 
         # Assemble entities
         fundamental_data = FundamentalsDataBlock.assemble_entities_from_consolidated_table(
@@ -3748,6 +3882,45 @@ class LsegWorkspace(DataProviderInterface):
         )
 
         return split_data  # noqa: RET504
+
+    @staticmethod
+    def _format_filings_for_output(
+        consolidated_table: pyarrow.Table,
+        *,
+        rows_mask: pyarrow.BooleanArray,
+    ) -> str:
+        """
+        Format the dates and fiscal periods of some filings as a table for the logs.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+        rows_mask
+            The mask of the filings' rows
+
+        Returns
+        -------
+        The formatted table
+        """
+        output_columns_map = {
+            FundamentalsDataBlock.get_field_qualified_name(field): field.__name__
+            for field in (
+                FundamentalDataRow.filing_date,
+                FundamentalDataRow.period_end_date,
+                FundamentalDataRow.fiscal_year,
+                FundamentalDataRow.fiscal_period,
+            )
+        }
+
+        return DataProviderToolkit.format_consolidated_discrepancy_table_for_output(
+            discrepancy_table=(
+                consolidated_table
+                .select(output_columns_map.keys())
+                .filter(rows_mask)
+            ),
+            output_column_renames=output_columns_map,
+        )
 
     def validate_api_key(self) -> bool | None:
         """

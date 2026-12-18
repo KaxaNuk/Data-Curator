@@ -362,22 +362,27 @@ class TestCreateEndpointTablesFromJsonMapping:
         assert str(error_info.value).startswith(expected_start)
 
 
-class TestEmptyDiscrepantProcessedEndpointTablesRows:
-    def test_discrepant_rows_only_keep_their_keys(self):
-        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
+class TestEmptyDiscrepantProcessedEndpointTablesValues:
+    def test_discrepant_rows_only_lose_the_discrepant_columns_values(self):
+        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_values(
             discrepancy_table=pyarrow.table({
                 'MiniFundamentalRow.filing_date': [
                     datetime.date(2023, 1, 3),
                 ],
-                'cash-flow-statement$MiniFundamentalRowCashFlow.net_income': [
-                    4.5,
+                'cash-flow-statement$MiniFundamentalRow.fiscal_period': [
+                    'Q1',
                 ],
             }),
+            discrepant_column_names={'MiniFundamentalRow.fiscal_period'},
             processed_endpoint_tables={
                 entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
                     'MiniFundamentalRow.filing_date': [
                         datetime.date(2023, 1, 2),
                         datetime.date(2023, 1, 3),
+                    ],
+                    'MiniFundamentalRow.fiscal_period': [
+                        'Q4',
+                        'Q1',
                     ],
                     'MiniFundamentalRowCashFlow.net_income': [
                         3.5,
@@ -392,21 +397,26 @@ class TestEmptyDiscrepantProcessedEndpointTablesRows:
                 datetime.date(2023, 1, 2),
                 datetime.date(2023, 1, 3),
             ],
+            'MiniFundamentalRow.fiscal_period': [
+                'Q4',
+                None,
+            ],
             'MiniFundamentalRowCashFlow.net_income': [
                 3.5,
-                None,
+                4.5,
             ],
         })
 
         assert result[entity_tables.Endpoints.CASH_FLOW_STATEMENT].equals(expected)
 
     def test_endpoint_without_records_stays_empty(self):
-        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
+        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_values(
             discrepancy_table=pyarrow.table({
                 'MiniFundamentalRow.filing_date': [
                     datetime.date(2023, 1, 3),
                 ],
             }),
+            discrepant_column_names={'MiniFundamentalRow.fiscal_period'},
             processed_endpoint_tables={
                 entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({}),
             },

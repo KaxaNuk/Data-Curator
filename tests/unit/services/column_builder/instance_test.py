@@ -1,13 +1,16 @@
+import dataclasses
 import datetime
 import decimal
 
 import pytest
 
 from kaxanuk.data_curator.data_blocks.dividends import DividendsDataBlock
+from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
 from kaxanuk.data_curator.data_blocks.market_daily import MarketDailyDataBlock
 from kaxanuk.data_curator.entities import Configuration
 from kaxanuk.data_curator.exceptions import (
     ColumnBuilderCalculationError,
+    ColumnBuilderMasterClockRowsError,
     ColumnBuilderUninitializedError,
     InjectedDependencyError,
 )
@@ -84,6 +87,50 @@ class TestDunderInit:
                 },
             )
 
+    def test_emptied_rows_in_master_clock_data_block(
+        self,
+        market_close_configuration,
+    ):
+        ColumnBuilder.initialize_data_blocks(
+            calculation_modules=[calculations],
+            configuration=market_close_configuration,
+            data_blocks=[],
+            master_clock_data_block=FundamentalsDataBlock,
+        )
+
+        with pytest.raises(ColumnBuilderMasterClockRowsError) as error_info:
+            ColumnBuilder(
+                data_block_entities={
+                    FundamentalsDataBlock: data_block_entities.FUNDAMENTAL_DATA_WITH_EMPTIED_ROWS,
+                },
+            )
+
+        assert str(error_info.value) == "FundamentalsDataBlock has no usable data for: 2024-01-29, 2024-01-30"
+
+    def test_emptied_rows_in_secondary_data_block(
+        self,
+        market_close_configuration,
+    ):
+        ColumnBuilder.initialize_data_blocks(
+            calculation_modules=[calculations],
+            configuration=market_close_configuration,
+            data_blocks=[],
+        )
+        column_builder = ColumnBuilder(
+            data_block_entities={
+                FundamentalsDataBlock: data_block_entities.FUNDAMENTAL_DATA_WITH_EMPTIED_ROWS,
+                MarketDailyDataBlock: data_block_entities.MARKET_DATA,
+            },
+        )
+        result = column_builder.process_columns(market_close_configuration.columns).to_pydict()
+        expected = {
+            'm_close': [
+                decimal.Decimal('10.5'),
+            ],
+        }
+
+        assert result == expected
+
     def test_entity_of_another_main_entity(
         self,
         market_close_configuration,
@@ -116,6 +163,30 @@ class TestDunderInit:
             ColumnBuilder(
                 data_block_entities={},
             )
+
+    def test_without_master_clock_rows(
+        self,
+        market_close_configuration,
+    ):
+        ColumnBuilder.initialize_data_blocks(
+            calculation_modules=[calculations],
+            configuration=market_close_configuration,
+            data_blocks=[],
+        )
+        market_data_without_rows = dataclasses.replace(
+            data_block_entities.MARKET_DATA,
+            rows={},
+        )
+
+        with pytest.raises(ColumnBuilderMasterClockRowsError) as error_info:
+            ColumnBuilder(
+                data_block_entities={
+                    MarketDailyDataBlock: market_data_without_rows,
+                },
+            )
+
+        assert str(error_info.value) == "MarketDailyDataBlock has no rows"
+
 
 class TestProcessColumns:
     def test_uninitialized_configuration(

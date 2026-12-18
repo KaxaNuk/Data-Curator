@@ -27,6 +27,7 @@ from kaxanuk.data_curator.exceptions import (
     ColumnBuilderCircularDependenciesError,
     ColumnBuilderClockError,
     ColumnBuilderCustomFunctionNotFoundError,
+    ColumnBuilderMasterClockRowsError,
     ColumnBuilderUnavailableEntityFieldError,
     DataBlockRowEntityErrorGroup,
     DataProviderApiError,
@@ -80,7 +81,7 @@ def main(
     master_clock_data_block
         The data block whose dates all the other data blocks' rows will be synced against, and which must be one
         of the data_block_providers keys. Defaults to the built-in market daily data block, or to the custom data
-        block that shadowed it.
+        block that shadowed it. The identifiers for which it has no rows, or any row without usable data, get skipped.
 
     Returns
     -------
@@ -293,7 +294,9 @@ def main(
 
             # Only the errors left unhandled get the note, as the handled ones already name the identifier
             with ErrorNote(f"while building the columns of {main_identifier}"):
-                # These errors stop the run, as they need fixing in the data provider or the calculation raising them
+                # The clock and calculation errors stop the run, as they need fixing in the data provider or the
+                # calculation raising them, unlike the master clock rows without usable data, already logged by their
+                # data provider, which only cost their own identifier
                 try:
                     column_builder = ColumnBuilder(
                         data_block_entities=data_block_entities,
@@ -312,6 +315,14 @@ def main(
                     logging.getLogger(__name__).critical(msg)
 
                     return
+                except ColumnBuilderMasterClockRowsError as error:
+                    msg = "\n  ".join([
+                        f"{main_identifier} skipping output as its master clock data presented the following error:",
+                        str(error),
+                    ])
+                    logging.getLogger(__name__).error(msg)
+
+                    continue
                 except ColumnBuilderCalculationError as error:
                     msg = _format_calculation_error_message(
                         error,

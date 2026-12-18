@@ -23,7 +23,6 @@ import collections
 import datetime
 import enum
 import fractions
-import functools
 import http
 import itertools
 import json
@@ -1124,63 +1123,29 @@ class Sharadar(
         return self.client.validate_api_key()
 
     @staticmethod
-    def _find_missing_income_statement_rows(
-        consolidated_table: pyarrow.Table,
-    ) -> pyarrow.ChunkedArray | None:
-        """
-        Find the filings Sharadar published with every income statement value empty.
-
-        Some as reported filings carry their balance sheet but no income statement at all, which can't be packed,
-        and would otherwise discard every filing of the identifier.
-
-        Parameters
-        ----------
-        consolidated_table
-            The consolidated fundamentals rows
-
-        Returns
-        -------
-        A mask of the rows whose income statement columns are all null, or None when there are none
-        """
-        income_statement_column_prefix = f"{FundamentalDataRowIncomeStatement.__name__}."
-        income_statement_null_masks = [
-            pyarrow.compute.is_null(consolidated_table.column(column_name))
-            for column_name in consolidated_table.column_names
-            if column_name.startswith(income_statement_column_prefix)
-        ]
-        if len(income_statement_null_masks) < 1:
-
-            return None
-
-        mask = functools.reduce(
-            pyarrow.compute.and_,
-            income_statement_null_masks,
-        )
-        if not pyarrow.compute.any(mask).as_py():
-
-            return None
-
-        return mask
-
-    @staticmethod
     def _find_repeated_fiscal_period_rows(
         consolidated_table: pyarrow.Table,
+        *,
+        emptied_rows_mask: pyarrow.BooleanArray,
     ) -> pyarrow.Array | None:
         """
         Find the filings whose fiscal year and period a filing of a later period repeats.
 
         After a change of fiscal year end, Sharadar labels the periods of the new fiscal calendar with labels
         already used under the old one, which the features keyed on those labels can't tell apart. The latest
-        period keeps the label, as in Sharadar's restated dimensions, which relabel the earlier ones.
+        period keeps the label, as in Sharadar's restated dimensions, which relabel the earlier ones. The emptied
+        filings have no data to omit, and never take a label from a filing with usable data.
 
         Parameters
         ----------
         consolidated_table
             The consolidated fundamentals rows, in filing order and without amended or late filings
+        emptied_rows_mask
+            The mask of the rows whose statements were emptied, as their data isn't usable
 
         Returns
         -------
-        A mask of the rows whose fiscal year and period a later row repeats, or None when none repeats
+        A mask of the usable rows whose fiscal year and period a later one repeats, or None when none repeats
         """
         label_column_names = [
             FundamentalsDataBlock.get_field_qualified_name(FundamentalDataRow.fiscal_year),
@@ -1191,12 +1156,16 @@ class Sharadar(
             consolidated_table
             .select(label_column_names)
             .append_column('row_position', row_positions)
+            .filter(pyarrow.compute.invert(emptied_rows_mask))
             .group_by(label_column_names)
             .aggregate([('row_position', 'max')])
             .column('row_position_max')
         )
         mask = pyarrow.compute.invert(
-            pyarrow.compute.is_in(row_positions, value_set=latest_label_positions)
+            pyarrow.compute.or_(
+                emptied_rows_mask,
+                pyarrow.compute.is_in(row_positions, value_set=latest_label_positions),
+            )
         )
         if not pyarrow.compute.any(mask).as_py():
 
@@ -1372,8 +1341,10 @@ class Sharadar(
                 FundamentalDataRow.fiscal_period
             ): 'fiscal_period',
         }
-        missing_income_statement_rows_mask = self._find_missing_income_statement_rows(
-            consolidated_fundamental_table
+        missing_income_statement_rows_mask = (
+            FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(
+                consolidated_fundamental_table
+            )
         )
         if missing_income_statement_rows_mask is not None:
             missing_income_statement_rows_table = (
@@ -1386,18 +1357,37 @@ class Sharadar(
                 output_column_renames=warning_output_columns_map
             )
             msg = "\n".join([
-                f"{main_identifier} has filings published with an empty income statement.",
-                "Omitting fundamental data for the periods corresponding to the following filings:",
+                f"{main_identifier} has filings without an income statement.",
+                "Omitting fundamental data for the following filings, leaving it blank until the next filing:",
                 discrepancy_output_table
             ])
             logging.getLogger(__name__).error(msg)
 
-            consolidated_fundamental_table = consolidated_fundamental_table.filter(
-                pyarrow.compute.invert(missing_income_statement_rows_mask)
+            if pyarrow.compute.all(missing_income_statement_rows_mask).as_py():
+
+                return empty_fundamental_data
+
+            # the rows get emptied instead of dropped, as dropping them would carry the data of the filing before
+            # them past their filing dates
+            consolidated_fundamental_table = DataProviderToolkit.empty_table_rows(
+                consolidated_fundamental_table,
+                emptied_rows_mask=missing_income_statement_rows_mask,
+                kept_column_names=FundamentalsDataBlock.get_consolidated_table_filing_column_names(
+                    consolidated_fundamental_table
+                ),
             )
 
+        emptied_rows_mask = (
+            pyarrow.array(
+                [False] * consolidated_fundamental_table.num_rows,
+                type=pyarrow.bool_(),
+            )
+            if missing_income_statement_rows_mask is None
+            else missing_income_statement_rows_mask
+        )
         irregular_rows_mask = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
-            consolidated_table=consolidated_fundamental_table
+            consolidated_table=consolidated_fundamental_table,
+            emptied_rows_mask=emptied_rows_mask,
         )
         if irregular_rows_mask is not None:
             irregular_rows_table = (
@@ -1416,12 +1406,15 @@ class Sharadar(
             ])
             logging.getLogger(__name__).warning(msg)
 
-            consolidated_fundamental_table = consolidated_fundamental_table.filter(
-                pyarrow.compute.invert(irregular_rows_mask)
-            )
+            regular_rows_mask = pyarrow.compute.invert(irregular_rows_mask)
+            consolidated_fundamental_table = consolidated_fundamental_table.filter(regular_rows_mask)
+            emptied_rows_mask = emptied_rows_mask.filter(regular_rows_mask)
 
         # @todo temporary, until the features keyed on fiscal year and period handle a repeated one
-        repeated_fiscal_period_rows_mask = self._find_repeated_fiscal_period_rows(consolidated_fundamental_table)
+        repeated_fiscal_period_rows_mask = self._find_repeated_fiscal_period_rows(
+            consolidated_fundamental_table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
         if repeated_fiscal_period_rows_mask is not None:
             repeated_fiscal_period_rows_table = (
                 consolidated_fundamental_table

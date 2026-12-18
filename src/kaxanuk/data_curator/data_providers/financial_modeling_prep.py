@@ -15,6 +15,7 @@ Behaviours of the API the client and provider rely on:
 
 import datetime
 import enum
+import functools
 import http
 import json
 import logging
@@ -66,6 +67,7 @@ from kaxanuk.data_curator.services.data_provider_toolkit import (
     DataBlockEndpointTagMap,
     DataProviderFieldPreprocessors,
     DataProviderToolkit,
+    Endpoint,
     EndpointFieldMap,
     PreprocessedFieldMapping,
     ProcessedEndpointTables,
@@ -891,20 +893,41 @@ class FinancialModelingPrep(
 
             return empty_fundamental_data
 
-        # Dropping only the statements without a filing date would show older figures as the latest available
+        # Dropping only the income statements without a filing date would show older figures as the latest available
         # ones at the time, and break the rolling window calculations that need their rows present, even if empty
         statements_without_filing_date_reports = self._format_statements_without_filing_date(
             processed_endpoint_tables
         )
-        if len(statements_without_filing_date_reports) > 0:
+        if self.Endpoints.INCOME_STATEMENT in statements_without_filing_date_reports:
             msg = "\n".join([
                 f"{main_identifier} fundamental data endpoints returned statements without a filing date,",
                 "omitting its fundamental data. Statements without a filing date, per endpoint:",
-                *statements_without_filing_date_reports,
+                *statements_without_filing_date_reports.values(),
             ])
             logging.getLogger(__name__).error(msg)
 
             return empty_fundamental_data
+
+        # The balance sheets and cash flow statements are optional, so the rows of the income statements do without them
+        if len(statements_without_filing_date_reports) > 0:
+            msg = "\n".join([
+                " ".join([
+                    f"{main_identifier} fundamental data endpoints returned balance sheet or",
+                    "cash flow statements without a filing date.",
+                ]),
+                "Omitting the following statements, per endpoint:",
+                *statements_without_filing_date_reports.values(),
+            ])
+            logging.getLogger(__name__).error(msg)
+
+            processed_endpoint_tables = {
+                endpoint: (
+                    self._drop_statements_without_filing_date(table)
+                    if endpoint in statements_without_filing_date_reports
+                    else table
+                )
+                for (endpoint, table) in processed_endpoint_tables.items()
+            }
 
         discrepant_keys_table = None
         # @todo put this try catch logic in a context manager ??
@@ -990,10 +1013,11 @@ class FinancialModelingPrep(
             ])
             logging.getLogger(__name__).error(msg)
 
-            # empty the conflicting rows and retry
+            # empty the conflicting values and retry
             discrepant_keys_table = error.discrepancies_table.select(error.key_column_names)
-            no_discrepancy_processed_tables = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
+            no_discrepancy_processed_tables = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_values(
                 discrepancy_table=error.discrepancies_table,
+                discrepant_column_names=error.discrepant_columns,
                 processed_endpoint_tables=processed_endpoint_tables,
                 key_column_names=error.key_column_names,
             )
@@ -1039,28 +1063,11 @@ class FinancialModelingPrep(
         # @todo handle placeholder filing dates, which equal the period end date and have a midnight accepted date,
         #   making the rows available before their actual filing, like for most non-US listings
 
-        # find the rows without an income statement
-        income_statement_table = processed_endpoint_tables[self.Endpoints.INCOME_STATEMENT]
-        consolidated_keys_table = consolidated_fundamental_table.select([
-            filing_date_column_name,
-            period_end_date_column_name,
-        ])
-        if income_statement_table.num_rows == 0:
-            # Income endpoint returned no records, so no consolidated row has a
-            # matching income statement. Treat every row as missing-income and
-            # let the existing error path log & empty them.
-            missing_income_statement_rows_mask = pyarrow.array(
-                [True] * consolidated_keys_table.num_rows,
-                type=pyarrow.bool_()
+        missing_income_statement_rows_mask = (
+            FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(
+                consolidated_fundamental_table
             )
-        else:
-            missing_income_statement_rows_mask = DataProviderToolkit.find_common_table_missing_rows_mask(
-                consolidated_keys_table,
-                income_statement_table.select([
-                    filing_date_column_name,
-                    period_end_date_column_name,
-                ]),
-            )
+        )
 
         # catch statements without an income statement whose filing dates can't be right, so there's no known date to
         # empty a row on
@@ -1106,7 +1113,7 @@ class FinancialModelingPrep(
 
         # The rows with unusable data get emptied instead of dropped, as dropping them would carry the data of the
         # filing before them past their filing dates. That's done last, as finding the irregular filings and the
-        # reporting frequency needs their period end dates
+        # reporting frequency needs a period end date, even from the filings whose statements have several
         emptied_rows_mask = (
             pyarrow.array(
                 [False] * possible_fundamental_table.num_rows,
@@ -1120,6 +1127,8 @@ class FinancialModelingPrep(
         )
 
         # catch filings whose statements end the same fiscal period on different dates
+        mismatched_column_names = []
+        mismatched_keys_table = None
         mismatched_rows_mask = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(
             possible_fundamental_table
         )
@@ -1141,19 +1150,45 @@ class FinancialModelingPrep(
             logging.getLogger(__name__).error(msg)
 
             # each of those filings has a row for each period end date, so only the one of the latest date is kept
-            latest_period_ends_table = (
-                mismatched_rows_table
-                .group_by([
-                    column_name
-                    for column_name in warning_output_columns_map
-                    if column_name != period_end_date_column_name
-                ])
+            filing_column_names = FundamentalsDataBlock.get_consolidated_table_filing_column_names(
+                possible_fundamental_table
+            )
+            period_column_names = [
+                column_name
+                for column_name in warning_output_columns_map
+                if column_name != period_end_date_column_name
+            ]
+            compared_column_names = [
+                column_name
+                for column_name in filing_column_names
+                if column_name not in period_column_names
+            ]
+            mismatched_filings_table = (
+                possible_fundamental_table
+                .select(filing_column_names)
+                .filter(mismatched_rows_mask)
+                .group_by(period_column_names)
                 .aggregate([
+                    *[
+                        (
+                            column_name,
+                            'count_distinct',
+                        )
+                        for column_name in compared_column_names
+                    ],
                     (
                         period_end_date_column_name,
                         'max',
                     ),
                 ])
+            )
+            mismatched_column_names = [
+                column_name
+                for column_name in compared_column_names
+                if pyarrow.compute.max(mismatched_filings_table[f'{column_name}_count_distinct']).as_py() > 1
+            ]
+            mismatched_keys_table = (
+                mismatched_filings_table
                 .select([
                     filing_date_column_name,
                     f'{period_end_date_column_name}_max',
@@ -1167,7 +1202,7 @@ class FinancialModelingPrep(
                 pyarrow.compute.invert(mismatched_rows_mask),
                 DataProviderToolkit.find_table_rows_by_primary_key_mask(
                     possible_fundamental_table,
-                    latest_period_ends_table,
+                    mismatched_keys_table,
                 ),
             )
             emptied_rows_mask = pyarrow.compute.or_(
@@ -1203,7 +1238,7 @@ class FinancialModelingPrep(
                 output_column_renames=warning_output_columns_map
             )
             msg = "\n".join([
-                f"{main_identifier} has balance sheet or cash flow statements with no corresponding income statement.",
+                f"{main_identifier} has filings without an income statement.",
                 "Omitting fundamental data for the following filings, leaving it blank until the next filing:",
                 discrepancy_output_table
             ])
@@ -1299,14 +1334,14 @@ class FinancialModelingPrep(
             ])
             logging.getLogger(__name__).warning(msg)
 
-        # An emptied row only keeps its filing date, which the data block packs as None, as its other rows need an
-        # income statement. The rows get sorted because emptied rows don't make the late filings of earlier periods
-        # irregular, so those can follow them
+        # The rows get sorted because emptied rows don't make the late filings of earlier periods irregular, so those
+        # can follow them
         output_fundamental_table = (
-            DataProviderToolkit.empty_table_rows(
+            self._empty_fundamental_rows(
                 latest_frequency_fundamental_table,
                 emptied_rows_mask=emptied_rows_mask,
-                kept_column_names=[filing_date_column_name],
+                mismatched_column_names=mismatched_column_names,
+                mismatched_keys_table=mismatched_keys_table,
             ).sort_by(filing_date_column_name)
             if pyarrow.compute.any(emptied_rows_mask).as_py()
             else latest_frequency_fundamental_table
@@ -1575,11 +1610,119 @@ class FinancialModelingPrep(
 
         return True
 
+    @staticmethod
+    def _drop_statements_without_filing_date(
+        statements_table: pyarrow.Table,
+    ) -> pyarrow.Table:
+        """
+        Drop the statements without a filing date from an endpoint's table.
+
+        Parameters
+        ----------
+        statements_table
+            The processed table of a statements endpoint
+
+        Returns
+        -------
+        The table of the remaining statements, without any columns when there are none, like the tables of the
+        endpoints that returned no data, as the toolkit rejects the columns whose every value was null
+        """
+        filing_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalsDataBlock.clock_sync_field
+        )
+        dated_statements_table = statements_table.filter(
+            pyarrow.compute.is_valid(
+                statements_table[filing_date_column_name]
+            )
+        )
+
+        return (
+            dated_statements_table
+            if dated_statements_table.num_rows > 0
+            else pyarrow.table({})
+        )
+
+    @staticmethod
+    def _empty_fundamental_rows(
+        consolidated_table: pyarrow.Table,
+        *,
+        emptied_rows_mask: pyarrow.BooleanArray,
+        mismatched_column_names: list[str],
+        mismatched_keys_table: pyarrow.Table | None,
+    ) -> pyarrow.Table:
+        """
+        Empty the statements of the filings with unusable data, only keeping what's known about the filings.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+        emptied_rows_mask
+            The mask of the rows with unusable data
+        mismatched_column_names
+            The names of the columns whose values change between the statements of the mismatched filings
+        mismatched_keys_table
+            The filing and period end dates of the filings whose statements end the same fiscal period on different
+            dates, or None if there aren't any
+
+        Returns
+        -------
+        The table without the statements of the emptied rows, nor the mismatched values
+        """
+        filing_column_names = FundamentalsDataBlock.get_consolidated_table_filing_column_names(consolidated_table)
+        known_fundamental_table = DataProviderToolkit.empty_table_rows(
+            consolidated_table,
+            emptied_rows_mask=emptied_rows_mask,
+            kept_column_names=filing_column_names,
+        )
+        if mismatched_keys_table is not None:
+            known_fundamental_table = DataProviderToolkit.empty_table_rows(
+                known_fundamental_table,
+                emptied_rows_mask=DataProviderToolkit.find_table_rows_by_primary_key_mask(
+                    known_fundamental_table,
+                    mismatched_keys_table,
+                ),
+                kept_column_names=[
+                    column_name
+                    for column_name in known_fundamental_table.column_names
+                    if column_name not in mismatched_column_names
+                ],
+            )
+
+        # A row can't be built without these, so when any isn't known it only keeps its filing date, which the data
+        # block packs as None
+        required_column_names = [
+            FundamentalsDataBlock.get_field_qualified_name(field)
+            for field in (
+                FundamentalDataRow.fiscal_period,
+                FundamentalDataRow.fiscal_year,
+                FundamentalDataRow.reported_currency,
+            )
+        ]
+        unknown_rows_mask = functools.reduce(
+            pyarrow.compute.or_,
+            [
+                known_fundamental_table[column_name].is_null()
+                for column_name in required_column_names
+            ],
+        )
+
+        return DataProviderToolkit.empty_table_rows(
+            known_fundamental_table,
+            emptied_rows_mask=pyarrow.compute.and_(
+                emptied_rows_mask,
+                unknown_rows_mask,
+            ),
+            kept_column_names=[
+                FundamentalsDataBlock.get_field_qualified_name(FundamentalsDataBlock.clock_sync_field),
+            ],
+        )
+
     @classmethod
     def _format_statements_without_filing_date(
         cls,
         processed_endpoint_tables: ProcessedEndpointTables,
-    ) -> list[str]:
+    ) -> dict[Endpoint, str]:
         """
         Format what identifies each statement without a filing date, so it can be reported to the data provider.
 
@@ -1590,8 +1733,8 @@ class FinancialModelingPrep(
 
         Returns
         -------
-        For each endpoint with statements without a filing date, the endpoint followed by a table of those statements'
-        period end, fiscal year and fiscal period under their tag names, or an empty list if there are none
+        Mapping from each endpoint with statements without a filing date to its own name, followed by a table of those
+        statements' period end, fiscal year and fiscal period under their tag names
         """
         filing_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
             FundamentalsDataBlock.clock_sync_field
@@ -1604,7 +1747,7 @@ class FinancialModelingPrep(
                 FundamentalDataRow.fiscal_period,
             )
         ]
-        endpoint_reports = []
+        endpoint_reports = {}
         for (endpoint, table) in processed_endpoint_tables.items():
             if table.num_rows == 0:
                 continue
@@ -1634,12 +1777,10 @@ class FinancialModelingPrep(
                 discrepancy_table=statements_without_filing_date_table,
                 output_column_renames=identifying_tag_names,
             )
-            endpoint_reports.append(
-                "\n".join([
-                    f"{endpoint}:",
-                    statements_output_table,
-                ])
-            )
+            endpoint_reports[endpoint] = "\n".join([
+                f"{endpoint}:",
+                statements_output_table,
+            ])
 
         return endpoint_reports
 

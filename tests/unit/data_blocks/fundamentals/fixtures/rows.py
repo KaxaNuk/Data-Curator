@@ -7,11 +7,25 @@ import datetime
 
 from kaxanuk.data_curator.data_blocks.fundamentals import (
     FundamentalDataRow,
+    FundamentalDataRowBalanceSheet,
+    FundamentalDataRowCashFlow,
     FundamentalDataRowIncomeStatement,
 )
 
 
-# every field of an income statement is nullable, so one without any value is valid:
+# every field of the statements is nullable, so the ones without any value are valid:
+BALANCE_SHEET = FundamentalDataRowBalanceSheet(
+    **dict.fromkeys(
+        field.name
+        for field in dataclasses.fields(FundamentalDataRowBalanceSheet)
+    )
+)
+CASH_FLOW = FundamentalDataRowCashFlow(
+    **dict.fromkeys(
+        field.name
+        for field in dataclasses.fields(FundamentalDataRowCashFlow)
+    )
+)
 INCOME_STATEMENT = FundamentalDataRowIncomeStatement(
     **dict.fromkeys(
         field.name

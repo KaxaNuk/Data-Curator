@@ -233,6 +233,10 @@ MISSING_CASH_FLOW_STATEMENTS = EdgeCase(
     name='missing_cash_flow_statements',
     symbol='KXMC',
 )
+MISSING_FISCAL_PERIOD = EdgeCase(
+    name='missing_fiscal_period',
+    symbol='KXFP',
+)
 MISSING_INCOME_STATEMENT = EdgeCase(
     name='missing_income_statement',
     symbol='KXNI',
@@ -252,6 +256,10 @@ NULL_FILING_DATE = EdgeCase(
 NULL_MARKET_DATE = EdgeCase(
     name='null_market_date',
     symbol='KXNM',
+)
+NULL_OPTIONAL_STATEMENT_FILING_DATES = EdgeCase(
+    name='null_optional_statement_filing_dates',
+    symbol='KXNO',
 )
 PLACEHOLDER_FILING_DATES = EdgeCase(
     name='placeholder_filing_dates',
@@ -285,11 +293,13 @@ EDGE_CASES = (
     MISMATCHED_FILING_DATES,
     MISMATCHED_PERIOD_ENDS,
     MISSING_CASH_FLOW_STATEMENTS,
+    MISSING_FISCAL_PERIOD,
     MISSING_INCOME_STATEMENT,
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
     NULL_MARKET_DATE,
+    NULL_OPTIONAL_STATEMENT_FILING_DATES,
     PLACEHOLDER_FILING_DATES,
     UNKNOWN_SYMBOL_EDGE_CASE,
 )

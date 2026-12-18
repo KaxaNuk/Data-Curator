@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import logging
 import types
@@ -6,6 +7,7 @@ import pyarrow
 import pytest
 
 from kaxanuk.data_curator.data_blocks.base_data_block import BaseDataBlock
+from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
 from kaxanuk.data_curator.data_blocks.market_daily import MarketDailyDataBlock
 from kaxanuk.data_curator.data_curator import (
     _format_calculation_error_message,
@@ -47,24 +49,27 @@ CONFIGURATION = Configuration(
 
 class StubDataProvider(DataProviderInterface):
     """
-    Data provider of the market data block, answering with a given entity, or raising a given error.
+    Data provider answering with a given entity for all the identifiers but the given ones, or raising a given error.
     """
 
     def __init__(
         self,
         *,
         entity: BaseDataEntity = data_block_entities.MARKET_DATA,
+        entities_by_identifier: dict[str, BaseDataEntity] | None = None,
         error: Exception | None = None,
     ):
+        self._entities_by_identifier = entities_by_identifier or {}
         self._entity = entity
         self._error = error
 
     @classmethod
     def get_data_block_endpoint_tag_map(cls) -> DataBlockEndpointTagMap:
         """
-        Declare the market data block as the only one the provider supplies.
+        Declare the data blocks the provider supplies.
         """
         return {
+            FundamentalsDataBlock: {},
             MarketDailyDataBlock: {},
         }
 
@@ -76,13 +81,13 @@ class StubDataProvider(DataProviderInterface):
         configuration: Configuration,
     ) -> BaseDataEntity:
         """
-        Return the given entity, or raise the given error.
+        Return the identifier's entity, or raise the given error.
         """
         if self._error is not None:
 
             raise self._error
 
-        return self._entity
+        return self._entities_by_identifier.get(main_identifier, self._entity)
 
     def initialize(
         self,
@@ -102,7 +107,7 @@ class StubDataProvider(DataProviderInterface):
 
 class StubOutputHandler(OutputHandlerInterface):
     """
-    Output handler discarding the columns it's given, or raising a given error.
+    Output handler only keeping the identifiers of the columns it's given, or raising a given error.
     """
 
     def __init__(
@@ -111,6 +116,7 @@ class StubOutputHandler(OutputHandlerInterface):
         error: Exception | None = None,
     ):
         self._error = error
+        self.output_identifiers: list[str] = []
 
     def output_data(
         self,
@@ -119,11 +125,13 @@ class StubOutputHandler(OutputHandlerInterface):
         columns: pyarrow.Table,
     ) -> bool:
         """
-        Discard the columns, or raise the given error.
+        Keep the identifier, or raise the given error.
         """
         if self._error is not None:
 
             raise self._error
+
+        self.output_identifiers.append(main_identifier)
 
         return True
 
@@ -237,6 +245,131 @@ class TestMain:
         ]
 
         assert error_messages == expected_error_messages
+
+    def test_master_clock_emptied_rows_skip_only_their_identifier(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        fundamental_data = data_block_entities.FUNDAMENTAL_DATA_WITH_EMPTIED_ROWS
+        usable_fundamental_data = dataclasses.replace(
+            fundamental_data,
+            rows={
+                '2023-10-31': fundamental_data.rows['2023-10-31'],
+            },
+        )
+        data_provider = StubDataProvider(
+            entity=usable_fundamental_data,
+            entities_by_identifier={
+                'EMPTIED': fundamental_data,
+            },
+        )
+        output_handler = StubOutputHandler()
+        with caplog.at_level(logging.WARNING):
+            main(
+                configuration=dataclasses.replace(
+                    CONFIGURATION,
+                    columns=(
+                        'f_fiscal_period',
+                    ),
+                    identifiers=(
+                        'EMPTIED',
+                        'TEST',
+                    ),
+                ),
+                data_block_providers={
+                    FundamentalsDataBlock: data_provider,
+                },
+                master_clock_data_block=FundamentalsDataBlock,
+                output_handlers=[
+                    output_handler,
+                ],
+            )
+        logged_messages = [
+            (log_record.levelno, log_record.getMessage())
+            for log_record in caplog.records
+        ]
+        expected_logged_messages = [
+            (
+                logging.ERROR,
+                "\n  ".join([
+                    "EMPTIED skipping output as its master clock data presented the following error:",
+                    "FundamentalsDataBlock has no usable data for: 2024-01-29, 2024-01-30",
+                ]),
+            ),
+        ]
+
+        assert logged_messages == expected_logged_messages
+        assert output_handler.output_identifiers == ['TEST']
+
+    def test_master_clock_without_rows_skips_only_its_identifier(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        market_data_without_rows = dataclasses.replace(
+            data_block_entities.MARKET_DATA,
+            rows={},
+        )
+        data_provider = StubDataProvider(
+            entities_by_identifier={
+                'ROWLESS': market_data_without_rows,
+            },
+        )
+        output_handler = StubOutputHandler()
+        with caplog.at_level(logging.WARNING):
+            main(
+                configuration=dataclasses.replace(
+                    CONFIGURATION,
+                    identifiers=(
+                        'ROWLESS',
+                        'TEST',
+                    ),
+                ),
+                data_block_providers={
+                    MarketDailyDataBlock: data_provider,
+                },
+                output_handlers=[
+                    output_handler,
+                ],
+            )
+        logged_messages = [
+            (log_record.levelno, log_record.getMessage())
+            for log_record in caplog.records
+        ]
+        expected_logged_messages = [
+            (
+                logging.ERROR,
+                "\n  ".join([
+                    "ROWLESS skipping output as its master clock data presented the following error:",
+                    "MarketDailyDataBlock has no rows",
+                ]),
+            ),
+        ]
+
+        assert logged_messages == expected_logged_messages
+        assert output_handler.output_identifiers == ['TEST']
+
+    def test_secondary_emptied_rows_keep_their_identifier(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        fundamental_data_provider = StubDataProvider(
+            entity=data_block_entities.FUNDAMENTAL_DATA_WITH_EMPTIED_ROWS,
+        )
+        output_handler = StubOutputHandler()
+        with caplog.at_level(logging.WARNING):
+            main(
+                configuration=CONFIGURATION,
+                data_block_providers={
+                    FundamentalsDataBlock: fundamental_data_provider,
+                    MarketDailyDataBlock: StubDataProvider(),
+                },
+                output_handlers=[
+                    output_handler,
+                ],
+            )
+
+        assert caplog.records == []
+        assert output_handler.output_identifiers == ['TEST']
 
     def test_unexpected_column_building_error_gets_note_naming_its_identifier(self) -> None:
         # the market data block's entity is the wrong one, which the column builder rejects

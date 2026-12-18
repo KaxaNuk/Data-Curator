@@ -1,10 +1,12 @@
+import dataclasses
 import datetime
 
 import pyarrow
 
 from kaxanuk.data_curator.data_blocks.fundamentals import FundamentalsDataBlock
 from .fixtures import (
-    irregular_filings
+    irregular_filings,
+    rows,
 )
 
 
@@ -177,6 +179,33 @@ class TestFindConsolidatedTableMismatchedPeriodEndRows:
 
         assert result.equals(expected)
 
+    def test_rows_with_unknown_fiscal_periods_filed_on_the_same_day(self):
+        # nothing tells whether they're for the same fiscal period
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2024, 8, 9),
+                datetime.date(2024, 8, 9),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2024, 3, 31),
+                datetime.date(2024, 6, 30),
+            ],
+            'FundamentalDataRow.fiscal_year': [
+                2024,
+                2024,
+            ],
+            'FundamentalDataRow.fiscal_period': pyarrow.array(
+                [
+                    None,
+                    None,
+                ],
+                type=pyarrow.string(),
+            ),
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(table)
+
+        assert result is None
+
     def test_several_fiscal_periods_filed_on_the_same_day(self):
         table = pyarrow.table({
             'FundamentalDataRow.filing_date': [
@@ -222,6 +251,63 @@ class TestFindConsolidatedTableMismatchedPeriodEndRows:
         result = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(table)
 
         assert result is None
+
+
+class TestFindConsolidatedTableMissingIncomeStatementRows:
+    def test_only_a_filing_with_every_income_statement_value_empty_is_found(self):
+        # CMFV's filings of 2000-01-21, 1999-10-05 and 2001-03-30 from Sharadar: complete, empty, and partial
+        table = pyarrow.table({
+            'FundamentalDataRowBalanceSheet.assets': [
+                3535510,
+                3918885,
+                699923,
+            ],
+            'FundamentalDataRowIncomeStatement.revenues': [
+                62000,
+                None,
+                70478,
+            ],
+            'FundamentalDataRowIncomeStatement.net_income': [
+                -568593,
+                None,
+                None,
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(table)
+        expected = pyarrow.array([
+            False,
+            True,
+            False,
+        ])
+
+        assert result.equals(expected)
+
+    def test_complete_income_statements(self):
+        table = pyarrow.table({
+            'FundamentalDataRowIncomeStatement.revenues': [
+                62000,
+                70478,
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(table)
+
+        assert result is None
+
+    def test_table_without_income_statements(self):
+        # like when the income statements endpoint returns no records
+        table = pyarrow.table({
+            'FundamentalDataRowBalanceSheet.assets': [
+                3535510,
+                3918885,
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_missing_income_statement_rows(table)
+        expected = pyarrow.array([
+            True,
+            True,
+        ])
+
+        assert result.equals(expected)
 
 
 class TestFindConsolidatedTableRowSpanMonths:
@@ -330,6 +416,22 @@ class TestFindConsolidatedTableSupersededFrequencyRows:
         ])
 
         assert result.equals(expected)
+
+
+class TestIsEmptiedRow:
+    def test_row_with_income_statement(self) -> None:
+        assert FundamentalsDataBlock.is_emptied_row(rows.FUNDAMENTAL_DATA_ROW) is False
+
+    def test_row_without_data(self) -> None:
+        assert FundamentalsDataBlock.is_emptied_row(None) is True
+
+    def test_row_without_income_statement(self) -> None:
+        row = dataclasses.replace(
+            rows.FUNDAMENTAL_DATA_ROW,
+            income_statement=None,
+        )
+
+        assert FundamentalsDataBlock.is_emptied_row(row) is True
 
 
 class TestPrivateFindIrregularFilingRows:

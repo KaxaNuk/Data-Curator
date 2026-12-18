@@ -494,23 +494,26 @@ class DataProviderToolkit:
         return output_tables
 
     @classmethod
-    def empty_discrepant_processed_endpoint_tables_rows(
+    def empty_discrepant_processed_endpoint_tables_values(
         cls,
         *,
         discrepancy_table: EndpointDiscrepanciesTable,
+        discrepant_column_names: set[str],
         processed_endpoint_tables: ProcessedEndpointTables,
         key_column_names: list[str],
     ) -> ProcessedEndpointTables:
         """
-        Empty the discrepant rows of processed endpoint tables, keeping only their primary keys.
+        Empty the discrepant columns of the discrepant rows of processed endpoint tables.
 
-        Unlike when dropping them with `drop_discrepant_processed_endpoint_tables_rows`, the consolidated table still
-        has a row with the primary key of each discrepancy, but without any values.
+        Unlike when dropping the rows with `drop_discrepant_processed_endpoint_tables_rows`, the consolidated table
+        still has them, with the values their endpoints agree on.
 
         Parameters
         ----------
         discrepancy_table
             Table containing primary keys of discrepant rows
+        discrepant_column_names
+            The names of the columns with different values
         processed_endpoint_tables
             Dictionary mapping endpoints to their processed tables
         key_column_names
@@ -518,7 +521,7 @@ class DataProviderToolkit:
 
         Returns
         -------
-        Dictionary mapping endpoints to tables with the discrepant rows emptied
+        Dictionary mapping endpoints to tables with the discrepant values emptied
         """
         primary_keys_table = discrepancy_table.select(key_column_names)
 
@@ -529,7 +532,11 @@ class DataProviderToolkit:
                     table,
                     primary_keys_table,
                 ),
-                kept_column_names=key_column_names,
+                kept_column_names=[
+                    column_name
+                    for column_name in table.column_names
+                    if column_name not in discrepant_column_names
+                ],
             )
             for (endpoint, table) in processed_endpoint_tables.items()
         }

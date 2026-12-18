@@ -473,6 +473,27 @@ class BaseDataBlock:
 
         return f"{field_entity.__name__}.{field.__name__}"
 
+    @staticmethod
+    def is_emptied_row(
+        row: BaseDataEntity | None,
+        /,
+    ) -> bool:
+        """
+        Tell whether a row has no usable data, only marking the date of the data its data provider had to discard.
+
+        The data blocks whose rows can still hold other fields without having any usable data need to override it.
+
+        Parameters
+        ----------
+        row
+            The row of the clock sync field's entity, or None for the ones without any data.
+
+        Returns
+        -------
+            Whether the row has no usable data.
+        """
+        return row is None
+
     @classmethod
     def pack_rows_entities_from_consolidated_table(
         cls,

@@ -736,6 +736,19 @@ class TestGetFieldQualifiedName:
             ExampleDataBlock.get_field_qualified_name('id')
 
 
+class TestIsEmptiedRow:
+    def test_row_with_data(self):
+        row = entities.ExampleDatedRow(
+            date=datetime.date(2024, 1, 30),
+            value=None,
+        )
+
+        assert ExampleDatedDataBlock.is_emptied_row(row) is False
+
+    def test_row_without_data(self):
+        assert ExampleDatedDataBlock.is_emptied_row(None) is True
+
+
 class TestPackRowsEntitiesFromConsolidatedTable:
     def test_inherited_fields_of_subclassed_entity(
         self,

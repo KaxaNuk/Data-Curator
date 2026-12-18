@@ -14,6 +14,7 @@ altered so that no real LSEG data gets redistributed.
 
 import datetime
 import decimal
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -167,6 +168,74 @@ def initialized_provider(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _empty_filing_income_statement(
+    provider,
+    monkeypatch,
+    *,
+    filing_date,
+    main_identifier,
+):
+    """Empty the income statement values of one of the cached filings, until the end of the test."""
+    endpoint = LsegWorkspace.Endpoints.FUNDAMENTAL_DATA
+    filings = provider.cache[main_identifier][endpoint].copy()
+    filings.loc[
+        filings["Original Announcement Date Time"].astype(str) == filing_date,
+        _get_income_statement_columns(),
+    ] = None
+    monkeypatch.setitem(
+        provider.cache[main_identifier],
+        endpoint,
+        filings,
+    )
+
+
+def _get_altered_fundamental_rows(
+    provider,
+    monkeypatch,
+    *,
+    filings,
+):
+    """Process some altered KXNA.OQ filings into the cache, until the end of the test, and get their rows."""
+    monkeypatch.setitem(
+        provider.cache["KXNA.OQ"],
+        LsegWorkspace.Endpoints.FUNDAMENTAL_DATA,
+        provider._process_ticker_fundamental_data(
+            ticker="KXNA.OQ",
+            bulk_data=filings,
+            currency_map={"KXNA.OQ": "USD"},
+        ),
+    )
+    result = provider.get_fundamental_data(
+        main_identifier="KXNA.OQ",
+        period="quarterly",
+        start_date=START_DATE,
+        end_date=END_DATE,
+    )
+
+    return result.rows
+
+
+def _get_income_statement_columns():
+    """Get the LSEG names of the columns with the income statement values."""
+    endpoint_map = LsegWorkspace._fundamental_data_endpoint_map[LsegWorkspace.Endpoints.FUNDAMENTAL_DATA]
+
+    return [
+        tag
+        for (field, tag) in endpoint_map.items()
+        if field.__objclass__ is FundamentalDataRowIncomeStatement
+    ]
+
+
+def _get_logged_messages(caplog, level, text):
+    """Get the messages logged with a level that contain a text."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == level
+        and text in record.getMessage()
+    ]
 
 
 def _market_row_count_for_ric(df, ric):
@@ -585,6 +654,59 @@ class TestFundamentalDataIntegration:
                 if row is not None:
                     assert row.reported_currency == "USD"
 
+    def test_filing_without_income_statement_is_emptied(
+        self,
+        initialized_provider,
+        monkeypatch,
+    ):
+        """Verify a filing whose income statement has no values keeps its period, without any statement."""
+        _empty_filing_income_statement(
+            initialized_provider,
+            monkeypatch,
+            filing_date="2025-10-30",
+            main_identifier="KXNA.OQ",
+        )
+        result = initialized_provider.get_fundamental_data(
+            main_identifier="KXNA.OQ",
+            period="quarterly",
+            start_date=START_DATE,
+            end_date=END_DATE,
+        )
+        emptied_periods = {
+            filing_date: row.fiscal_period
+            for (filing_date, row) in result.rows.items()
+            if row.income_statement is None
+        }
+        assert emptied_periods == {"2025-10-30": "Q3"}
+
+    def test_filing_without_income_statement_is_logged_as_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+    ):
+        """Verify a filing whose income statement has no values doesn't get emptied silently."""
+        _empty_filing_income_statement(
+            initialized_provider,
+            monkeypatch,
+            filing_date="2025-10-30",
+            main_identifier="KXNA.OQ",
+        )
+        with caplog.at_level(logging.ERROR):
+            initialized_provider.get_fundamental_data(
+                main_identifier="KXNA.OQ",
+                period="quarterly",
+                start_date=START_DATE,
+                end_date=END_DATE,
+            )
+        error_messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.ERROR
+            and "2025-10-30|" in record.getMessage()
+        ]
+        assert len(error_messages) == 1
+
     def test_fundamental_cache_endpoint_present(self, initialized_provider):
         """Verify the FUNDAMENTAL_DATA endpoint key exists in the cache."""
         for ric in FIXTURE_RICS:
@@ -624,6 +746,203 @@ class TestFundamentalDataIntegration:
             assert len(periods) >= 2, (
                 f"Expected multiple quarters for {ric}, found {periods}"
             )
+
+
+class TestFundamentalDataProblems:
+    """Tests of the filings with data problems, altering the KXNA.OQ filing published on 2024-08-01."""
+
+    ANNOUNCEMENT_COLUMN = "Original Announcement Date Time"
+    ASSETS_COLUMN = "Total Assets"
+    FILING_DATE = "2024-08-01"
+    PERIOD_END_COLUMN = "Period End Date"
+    PERIOD_END_DATE = "2024-06-29"
+    REVENUE_COLUMN = "Revenue from Business Activities - Total"
+
+    @pytest.fixture
+    def complete_rows(self, initialized_provider):
+        """Get the rows of the unaltered filings."""
+        return initialized_provider.get_fundamental_data(
+            main_identifier="KXNA.OQ",
+            period="quarterly",
+            start_date=START_DATE,
+            end_date=END_DATE,
+        ).rows
+
+    @pytest.fixture
+    def filings(self, raw_fundamental_df):
+        """Get a copy of the raw KXNA.OQ filings that can be altered."""
+        return raw_fundamental_df[raw_fundamental_df["Instrument"] == "KXNA.OQ"].copy()
+
+    @pytest.fixture
+    def altered_filing(self, filings):
+        """Get the mask of the filing to alter."""
+        return filings[self.ANNOUNCEMENT_COLUMN].str.startswith(self.FILING_DATE)
+
+    def test_late_filing_is_omitted_with_a_warning(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        complete_rows,
+        filings,
+        altered_filing,
+    ):
+        """Verify a filing published after the next period's gets logged when omitted."""
+        filings.loc[altered_filing, self.ANNOUNCEMENT_COLUMN] = "2024-12-20T20:30:00Z"
+        rows = _get_altered_fundamental_rows(initialized_provider, monkeypatch, filings=filings)
+
+        assert complete_rows.keys() - rows.keys() == {self.FILING_DATE}
+        assert "2024-12-20" not in rows
+        assert len(_get_logged_messages(caplog, logging.WARNING, f"2024-12-20|{self.PERIOD_END_DATE}")) == 1
+
+    def test_filing_without_period_end_is_emptied_with_an_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        complete_rows,
+        filings,
+        altered_filing,
+    ):
+        """Verify a filing for an unknown period only keeps its filing date, without affecting the others."""
+        filings.loc[altered_filing, self.PERIOD_END_COLUMN] = None
+        rows = _get_altered_fundamental_rows(initialized_provider, monkeypatch, filings=filings)
+
+        assert rows == {
+            **complete_rows,
+            self.FILING_DATE: None,
+        }
+        assert len(_get_logged_messages(caplog, logging.ERROR, f"{self.FILING_DATE}|")) == 1
+
+    def test_period_filed_again_keeps_its_first_filing(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        complete_rows,
+        filings,
+        altered_filing,
+    ):
+        """Verify the later filing of a period gets logged when omitted, and doesn't replace the first one."""
+        later_filing = filings[altered_filing].copy()
+        later_filing[self.ANNOUNCEMENT_COLUMN] = "2024-10-15T20:30:00Z"
+        later_filing[self.REVENUE_COLUMN] = 1.0
+        rows = _get_altered_fundamental_rows(
+            initialized_provider,
+            monkeypatch,
+            filings=pandas.concat([later_filing, filings], ignore_index=True),
+        )
+
+        assert rows == complete_rows
+        assert len(_get_logged_messages(caplog, logging.WARNING, f"2024-10-15|{self.PERIOD_END_DATE}")) == 1
+
+    def test_filing_with_several_versions_is_emptied_with_an_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        filings,
+        altered_filing,
+    ):
+        """
+        Verify a filing with different values for the same date keeps its period, without any statement.
+
+        Merging the field batches of a period filed twice combines the values of both filings.
+        """
+        other_version = filings[altered_filing].copy()
+        other_version[self.ASSETS_COLUMN] = 1.0
+        rows = _get_altered_fundamental_rows(
+            initialized_provider,
+            monkeypatch,
+            filings=pandas.concat([filings, other_version], ignore_index=True),
+        )
+        emptied_periods = {
+            filing_date: row.fiscal_period
+            for (filing_date, row) in rows.items()
+            if row.income_statement is None
+        }
+
+        assert emptied_periods == {self.FILING_DATE: "Q2"}
+        assert len(_get_logged_messages(caplog, logging.ERROR, f"{self.FILING_DATE}|{self.PERIOD_END_DATE}")) == 1
+
+    @pytest.mark.parametrize("announcement", [None, "soon"])
+    def test_filing_without_a_filing_date_omits_the_fundamentals_with_an_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        filings,
+        altered_filing,
+        announcement,
+    ):
+        """
+        Verify a missing or unreadable filing date leaves the identifier without any fundamentals.
+
+        Nothing tells from which date the filing before it stops being the latest one.
+        """
+        filings.loc[altered_filing, self.ANNOUNCEMENT_COLUMN] = announcement
+        rows = _get_altered_fundamental_rows(initialized_provider, monkeypatch, filings=filings)
+
+        assert rows == {}
+        assert len(_get_logged_messages(caplog, logging.ERROR, f"|{self.PERIOD_END_DATE}|2024|Q2")) == 1
+
+    def test_filing_without_a_filing_date_nor_income_statement_is_omitted_with_an_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        complete_rows,
+        filings,
+        altered_filing,
+    ):
+        """Verify a balance sheet and cash flow without a filing date don't affect the identifier's other filings."""
+        filings.loc[altered_filing, [self.ANNOUNCEMENT_COLUMN, *_get_income_statement_columns()]] = None
+        rows = _get_altered_fundamental_rows(initialized_provider, monkeypatch, filings=filings)
+
+        assert rows == {
+            filing_date: row
+            for (filing_date, row) in complete_rows.items()
+            if filing_date != self.FILING_DATE
+        }
+        assert len(_get_logged_messages(caplog, logging.ERROR, f"|{self.PERIOD_END_DATE}|2024|Q2")) == 1
+
+    def test_column_without_any_value_omits_the_fundamentals_with_an_error(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        filings,
+    ):
+        """Verify a column of the null type gets logged by its LSEG name, instead of stopping the run."""
+        filings[self.REVENUE_COLUMN] = pandas.Series(
+            [None] * len(filings),
+            index=filings.index,
+            dtype=object,
+        )
+        rows = _get_altered_fundamental_rows(initialized_provider, monkeypatch, filings=filings)
+
+        assert rows == {}
+        assert len(_get_logged_messages(caplog, logging.ERROR, self.REVENUE_COLUMN)) == 1
+
+    def test_records_without_any_information_are_ignored(
+        self,
+        initialized_provider,
+        monkeypatch,
+        caplog,
+        complete_rows,
+        filings,
+        altered_filing,
+    ):
+        """Verify the empty records and the exact copies of a filing don't count as data problems."""
+        empty_record = pandas.DataFrame([{"Instrument": "KXNA.OQ"}])
+        rows = _get_altered_fundamental_rows(
+            initialized_provider,
+            monkeypatch,
+            filings=pandas.concat([filings, filings[altered_filing], empty_record], ignore_index=True),
+        )
+
+        assert rows == complete_rows
+        assert caplog.records == []
 
 
 # ===========================================================================
