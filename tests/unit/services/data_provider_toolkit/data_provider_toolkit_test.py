@@ -1,4 +1,5 @@
 import datetime
+import decimal
 import enum
 import pathlib
 
@@ -361,6 +362,102 @@ class TestCreateEndpointTablesFromJsonMapping:
         assert str(error_info.value).startswith(expected_start)
 
 
+class TestEmptyDiscrepantProcessedEndpointTablesRows:
+    def test_discrepant_rows_only_keep_their_keys(self):
+        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
+            discrepancy_table=pyarrow.table({
+                'MiniFundamentalRow.filing_date': [
+                    datetime.date(2023, 1, 3),
+                ],
+                'cash-flow-statement$MiniFundamentalRowCashFlow.net_income': [
+                    4.5,
+                ],
+            }),
+            processed_endpoint_tables={
+                entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
+                    'MiniFundamentalRow.filing_date': [
+                        datetime.date(2023, 1, 2),
+                        datetime.date(2023, 1, 3),
+                    ],
+                    'MiniFundamentalRowCashFlow.net_income': [
+                        3.5,
+                        4.5,
+                    ],
+                }),
+            },
+            key_column_names=['MiniFundamentalRow.filing_date'],
+        )
+        expected = pyarrow.table({
+            'MiniFundamentalRow.filing_date': [
+                datetime.date(2023, 1, 2),
+                datetime.date(2023, 1, 3),
+            ],
+            'MiniFundamentalRowCashFlow.net_income': [
+                3.5,
+                None,
+            ],
+        })
+
+        assert result[entity_tables.Endpoints.CASH_FLOW_STATEMENT].equals(expected)
+
+    def test_endpoint_without_records_stays_empty(self):
+        result = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
+            discrepancy_table=pyarrow.table({
+                'MiniFundamentalRow.filing_date': [
+                    datetime.date(2023, 1, 3),
+                ],
+            }),
+            processed_endpoint_tables={
+                entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({}),
+            },
+            key_column_names=['MiniFundamentalRow.filing_date'],
+        )
+        expected = pyarrow.table({})
+
+        assert result[entity_tables.Endpoints.CASH_FLOW_STATEMENT].equals(expected)
+
+
+class TestEmptyTableRows:
+    def test_emptied_rows_only_have_the_kept_columns_values(self):
+        result = DataProviderToolkit.empty_table_rows(
+            pyarrow.table({
+                'date': [
+                    datetime.date(2023, 1, 2),
+                    datetime.date(2023, 1, 3),
+                ],
+                'amount': [
+                    decimal.Decimal('3.5'),
+                    decimal.Decimal('4.5'),
+                ],
+                'name': [
+                    'first',
+                    'second',
+                ],
+            }),
+            emptied_rows_mask=pyarrow.array([
+                True,
+                False,
+            ]),
+            kept_column_names=['date'],
+        )
+        expected = pyarrow.table({
+            'date': [
+                datetime.date(2023, 1, 2),
+                datetime.date(2023, 1, 3),
+            ],
+            'amount': [
+                None,
+                decimal.Decimal('4.5'),
+            ],
+            'name': [
+                None,
+                'second',
+            ],
+        })
+
+        assert result.equals(expected)
+
+
 class TestFindCommonTableMissingRowsMask:
     def test_subset_missing_some_rows(self):
         common_rows_table = pyarrow.table({
@@ -433,6 +530,58 @@ class TestFindCommonTableMissingRowsMask:
         )
 
         assert result is None
+
+
+class TestFindTableRowsByPrimaryKeyMask:
+    def test_rows_matching_every_key_column(self):
+        # the second row only matches the first key column
+        result = DataProviderToolkit.find_table_rows_by_primary_key_mask(
+            pyarrow.table({
+                'filing_date': [
+                    datetime.date(2023, 1, 2),
+                    datetime.date(2023, 1, 3),
+                    datetime.date(2023, 1, 4),
+                ],
+                'period_end_date': [
+                    datetime.date(2022, 6, 30),
+                    datetime.date(2022, 9, 30),
+                    datetime.date(2022, 12, 31),
+                ],
+            }),
+            pyarrow.table({
+                'filing_date': [
+                    datetime.date(2023, 1, 4),
+                    datetime.date(2023, 1, 3),
+                ],
+                'period_end_date': [
+                    datetime.date(2022, 12, 31),
+                    datetime.date(2022, 10, 2),
+                ],
+            }),
+        )
+        expected = pyarrow.array([
+            False,
+            False,
+            True,
+        ])
+
+        assert result.equals(expected)
+
+    def test_no_keys(self):
+        keys_table = pyarrow.table({
+            'filing_date': [
+                datetime.date(2023, 1, 2),
+            ],
+        })
+        result = DataProviderToolkit.find_table_rows_by_primary_key_mask(
+            keys_table,
+            keys_table.slice(0, 0),
+        )
+        expected = pyarrow.array([
+            False,
+        ])
+
+        assert result.equals(expected)
 
 
 class TestProcessEndpointTables:

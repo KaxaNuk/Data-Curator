@@ -165,6 +165,10 @@ DUPLICATE_SPLIT_DATES = EdgeCase(
     name='duplicate_split_dates',
     symbol='KXDS',
 )
+EARLY_BALANCE_SHEETS = EdgeCase(
+    name='early_balance_sheets',
+    symbol='KXEB',
+)
 EARLY_FILING_DATES = EdgeCase(
     name='early_filing_dates',
     symbol='KXEF',
@@ -213,13 +217,25 @@ LATE_DECLARED_DIVIDENDS = EdgeCase(
     name='late_declared_dividends',
     symbol='KXLD.AX',
 )
+LATE_INCOME_STATEMENT = EdgeCase(
+    name='late_income_statement',
+    symbol='KXLI',
+)
+MISMATCHED_FILING_DATES = EdgeCase(
+    name='mismatched_filing_dates',
+    symbol='KXMF',
+)
+MISMATCHED_PERIOD_ENDS = EdgeCase(
+    name='mismatched_period_ends',
+    symbol='KXMI',
+)
 MISSING_CASH_FLOW_STATEMENTS = EdgeCase(
     name='missing_cash_flow_statements',
     symbol='KXMC',
 )
-MISSING_INCOME_STATEMENTS = EdgeCase(
-    name='missing_income_statements',
-    symbol='KXMI',
+MISSING_INCOME_STATEMENT = EdgeCase(
+    name='missing_income_statement',
+    symbol='KXNI',
 )
 MIXED_TYPE_DIVIDENDS = EdgeCase(
     name='mixed_type_dividends',
@@ -252,6 +268,7 @@ EDGE_CASES = (
     DUPLICATE_FILINGS,
     DUPLICATE_MARKET_DATES,
     DUPLICATE_SPLIT_DATES,
+    EARLY_BALANCE_SHEETS,
     EARLY_FILING_DATES,
     EMPTY_DIVIDEND_DATES,
     EMPTY_EX_DIVIDEND_DATE,
@@ -264,8 +281,11 @@ EDGE_CASES = (
     INCONSISTENT_ADJUSTED_DIVIDENDS,
     IRREGULAR_FILINGS,
     LATE_DECLARED_DIVIDENDS,
+    LATE_INCOME_STATEMENT,
+    MISMATCHED_FILING_DATES,
+    MISMATCHED_PERIOD_ENDS,
     MISSING_CASH_FLOW_STATEMENTS,
-    MISSING_INCOME_STATEMENTS,
+    MISSING_INCOME_STATEMENT,
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,

@@ -34,6 +34,7 @@ from kaxanuk.data_curator.exceptions import (
     EntityValueError,
     FundamentalDataUnsortedRowDatesError,
 )
+from kaxanuk.data_curator.modules import arrow_compute
 from kaxanuk.data_curator.modules.clock_sync_methods import (
     ConsolidationMethods,
     DownscaleMethods,
@@ -139,17 +140,143 @@ class FundamentalsDataBlock(BaseDataBlock):
         cls,
         /,
         consolidated_table: ConsolidatedFieldsTable,
+        *,
+        emptied_rows_mask: pyarrow.BooleanArray | None = None,
     ) -> pyarrow.BooleanArray | None:
+        """
+        Find the rows of the amended or late filings, as only the first filing of each new period is regular.
+
+        The rows that will be emptied never make a usable one irregular, as that would lose its data. So an emptied row
+        is irregular when it would replace a usable row of the same or a later period, or of the same filing date.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+        emptied_rows_mask
+            The mask of the rows whose data isn't usable, so it will be emptied, or None if there aren't any
+
+        Returns
+        -------
+        The mask of the irregular rows, or None if there aren't any
+        """
+        filing_date_column_name = cls.get_field_qualified_name(FundamentalDataRow.filing_date)
+        period_end_date_column_name = cls.get_field_qualified_name(FundamentalDataRow.period_end_date)
         mask = cls._find_irregular_filing_rows(
             consolidated_table=consolidated_table,
-            filing_date_column_name=cls.get_field_qualified_name(FundamentalDataRow.filing_date),
-            period_end_date_column_name=cls.get_field_qualified_name(FundamentalDataRow.period_end_date),
+            filing_date_column_name=filing_date_column_name,
+            period_end_date_column_name=period_end_date_column_name,
         )
+
+        if (
+            emptied_rows_mask is not None
+            and pyarrow.compute.any(emptied_rows_mask).as_py()
+        ):
+            usable_rows_mask = pyarrow.compute.invert(emptied_rows_mask)
+            usable_table = consolidated_table.filter(usable_rows_mask)
+            irregular_usable_rows_mask = cls._find_irregular_filing_rows(
+                consolidated_table=usable_table,
+                filing_date_column_name=filing_date_column_name,
+                period_end_date_column_name=period_end_date_column_name,
+            )
+            regular_usable_filing_dates = usable_table[filing_date_column_name].filter(
+                pyarrow.compute.invert(irregular_usable_rows_mask)
+            )
+            filed_with_usable_rows_mask = pyarrow.compute.is_in(
+                consolidated_table[filing_date_column_name],
+                value_set=regular_usable_filing_dates,
+            ).combine_chunks()
+            mask = pyarrow.compute.replace_with_mask(
+                pyarrow.compute.or_(
+                    mask,
+                    filed_with_usable_rows_mask,
+                ),
+                usable_rows_mask,
+                irregular_usable_rows_mask,
+            )
 
         if pyarrow.compute.any(mask).as_py():
             return mask
         else:
             return None
+
+    @classmethod
+    def find_consolidated_table_mismatched_period_end_rows(
+        cls,
+        /,
+        consolidated_table: ConsolidatedFieldsTable,
+    ) -> pyarrow.BooleanArray | None:
+        """
+        Find the rows of the filings with several period end dates for the same fiscal period.
+
+        The statements of a filing that disagree on when its fiscal period ended get a row for each date, and nothing in
+        them tells which date is the right one. The filings of several fiscal periods on the same day aren't included.
+
+        Parameters
+        ----------
+        consolidated_table
+            The consolidated table of fundamental data rows
+
+        Returns
+        -------
+        The mask of all the rows of those filings, or None if there aren't any
+        """
+        filing_date_column_name = cls.get_field_qualified_name(FundamentalDataRow.filing_date)
+        distinct_filing_dates_count = pyarrow.compute.count_distinct(
+            consolidated_table[filing_date_column_name]
+        ).as_py()
+        if distinct_filing_dates_count == consolidated_table.num_rows:
+            # No filing has several rows, which is the usual case
+
+            return None
+
+        period_column_names = [
+            filing_date_column_name,
+            cls.get_field_qualified_name(FundamentalDataRow.fiscal_year),
+            cls.get_field_qualified_name(FundamentalDataRow.fiscal_period),
+        ]
+        period_end_date_column_name = cls.get_field_qualified_name(FundamentalDataRow.period_end_date)
+        row_position_column_name = 'row_position'
+        row_positions = arrow_compute.build_range_array(
+            range(consolidated_table.num_rows)
+        )
+        filed_periods_table = (
+            consolidated_table
+            .select([
+                *period_column_names,
+                period_end_date_column_name,
+            ])
+            .append_column(
+                row_position_column_name,
+                row_positions,
+            )
+            .group_by(period_column_names)
+            .aggregate([
+                (
+                    period_end_date_column_name,
+                    'count_distinct',
+                ),
+                (
+                    row_position_column_name,
+                    'list',
+                ),
+            ])
+        )
+        mismatched_periods_table = filed_periods_table.filter(
+            pyarrow.compute.greater(
+                filed_periods_table[f'{period_end_date_column_name}_count_distinct'],
+                1,
+            )
+        )
+        if mismatched_periods_table.num_rows == 0:
+            return None
+
+        return pyarrow.compute.is_in(
+            row_positions,
+            value_set=pyarrow.compute.list_flatten(
+                mismatched_periods_table[f'{row_position_column_name}_list']
+            ),
+        )
 
     @classmethod
     def find_consolidated_table_row_span_months(

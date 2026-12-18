@@ -79,6 +79,7 @@ from .financial_modeling_prep_mock import (
     DUPLICATE_FILINGS,
     DUPLICATE_MARKET_DATES,
     DUPLICATE_SPLIT_DATES,
+    EARLY_BALANCE_SHEETS,
     EARLY_FILING_DATES,
     EMPTY_DIVIDEND_DATES,
     EMPTY_EX_DIVIDEND_DATE,
@@ -96,8 +97,11 @@ from .financial_modeling_prep_mock import (
     INCONSISTENT_ADJUSTED_DIVIDENDS,
     IRREGULAR_FILINGS,
     LATE_DECLARED_DIVIDENDS,
+    LATE_INCOME_STATEMENT,
+    MISMATCHED_FILING_DATES,
+    MISMATCHED_PERIOD_ENDS,
     MISSING_CASH_FLOW_STATEMENTS,
-    MISSING_INCOME_STATEMENTS,
+    MISSING_INCOME_STATEMENT,
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
@@ -315,6 +319,24 @@ class RecordDerivations:
             },
             *records[1:],
         ]
+
+    @staticmethod
+    def drop_latest_record(
+        records: list[ResponseRecord],
+    ) -> list[ResponseRecord]:
+        """
+        Drop the latest record, which is the first one, as the web service sorts the records from the latest.
+
+        Parameters
+        ----------
+        records
+            The records of a response
+
+        Returns
+        -------
+        The records, without the latest one
+        """
+        return records[1:]
 
     @staticmethod
     def null_latest_record_field(
@@ -616,6 +638,18 @@ SESSION_RECIPES = {
             SPLITS_PATH: RecordDerivations.repeat_latest_record,
         },
     ),
+    # AIV's balance sheets have filing dates from before the end of their periods, unlike its other statements
+    EARLY_BALANCE_SHEETS.name: SessionRecipe.for_edge_case(
+        EARLY_BALANCE_SHEETS,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='AIV',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2022, 12, 31),
+        kept_records_start_date=datetime.date(2022, 1, 1),
+    ),
     # ACV's statements filed at the end of 2010 are of periods ending on 2011-01-31
     EARLY_FILING_DATES.name: SessionRecipe.for_edge_case(
         EARLY_FILING_DATES,
@@ -793,6 +827,46 @@ SESSION_RECIPES = {
         kept_records_end_date=datetime.date(2021, 12, 31),
         kept_records_start_date=datetime.date(2020, 7, 1),
     ),
+    # MSFT's income statement of 1997-12-31 has a filing date from after the one of its filing of 1998-03-31, whose
+    # statements have different accepted dates
+    LATE_INCOME_STATEMENT.name: SessionRecipe.for_edge_case(
+        LATE_INCOME_STATEMENT,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='MSFT',
+            ),
+        ),
+        kept_records_end_date=datetime.date(1998, 9, 30),
+        kept_records_start_date=datetime.date(1997, 9, 1),
+    ),
+    # AIG's balance sheets of 2022-06-30 and 2023-03-31 have filing dates from some days before the ones of the income
+    # statements of the same periods, and the ones of 2022-09-30 and 2023-06-30 from a day after
+    MISMATCHED_FILING_DATES.name: SessionRecipe.for_edge_case(
+        MISMATCHED_FILING_DATES,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='AIG',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2023, 6, 30),
+        kept_records_start_date=datetime.date(2022, 4, 1),
+    ),
+    # the statements of each of TER's filings of its quarters of 2011 have the same fiscal period, but end it on
+    # different dates: the balance sheets and cash flow statements of its first three quarters end them a few days after
+    # the income statements, and the balance sheet of the fourth one ends it a day before the other two
+    MISMATCHED_PERIOD_ENDS.name: SessionRecipe.for_edge_case(
+        MISMATCHED_PERIOD_ENDS,
+        data_requests=(
+            DataRequest(
+                data_block=FundamentalsDataBlock,
+                symbol='TER',
+            ),
+        ),
+        kept_records_end_date=datetime.date(2012, 6, 30),
+        kept_records_start_date=datetime.date(2010, 7, 1),
+    ),
     # JNJ's yearly cash flow statements start years after its yearly income statements and balance sheets
     MISSING_CASH_FLOW_STATEMENTS.name: SessionRecipe.for_edge_case(
         MISSING_CASH_FLOW_STATEMENTS,
@@ -806,18 +880,21 @@ SESSION_RECIPES = {
         kept_records_end_date=datetime.date(1990, 12, 31),
         kept_records_start_date=datetime.date(1985, 1, 1),
     ),
-    # TER's quarterly balance sheets of 2011 end their periods a few days after its income statements of the same
-    # filings, so no income statement corresponds to them
-    MISSING_INCOME_STATEMENTS.name: SessionRecipe.for_edge_case(
-        MISSING_INCOME_STATEMENTS,
+    # derived, as the only company found with filings missing their income statement has none at all: MSFT's quarterly
+    # statements of 2023, without the latest income statement
+    MISSING_INCOME_STATEMENT.name: SessionRecipe.for_edge_case(
+        MISSING_INCOME_STATEMENT,
         data_requests=(
             DataRequest(
                 data_block=FundamentalsDataBlock,
-                symbol='TER',
+                symbol='MSFT',
             ),
         ),
-        kept_records_end_date=datetime.date(2012, 6, 30),
-        kept_records_start_date=datetime.date(2010, 7, 1),
+        kept_records_end_date=datetime.date(2023, 12, 31),
+        kept_records_start_date=datetime.date(2023, 1, 1),
+        record_derivations={
+            INCOME_STATEMENT_PATH: RecordDerivations.drop_latest_record,
+        },
     ),
     # derived, as no company's dividends were found to change their type between records: MSFT's dividends of 2023,
     # with the latest one's dividend written as text

@@ -494,6 +494,86 @@ class DataProviderToolkit:
         return output_tables
 
     @classmethod
+    def empty_discrepant_processed_endpoint_tables_rows(
+        cls,
+        *,
+        discrepancy_table: EndpointDiscrepanciesTable,
+        processed_endpoint_tables: ProcessedEndpointTables,
+        key_column_names: list[str],
+    ) -> ProcessedEndpointTables:
+        """
+        Empty the discrepant rows of processed endpoint tables, keeping only their primary keys.
+
+        Unlike when dropping them with `drop_discrepant_processed_endpoint_tables_rows`, the consolidated table still
+        has a row with the primary key of each discrepancy, but without any values.
+
+        Parameters
+        ----------
+        discrepancy_table
+            Table containing primary keys of discrepant rows
+        processed_endpoint_tables
+            Dictionary mapping endpoints to their processed tables
+        key_column_names
+            List of primary key column names
+
+        Returns
+        -------
+        Dictionary mapping endpoints to tables with the discrepant rows emptied
+        """
+        primary_keys_table = discrepancy_table.select(key_column_names)
+
+        return {
+            endpoint: cls.empty_table_rows(
+                table,
+                emptied_rows_mask=cls.find_table_rows_by_primary_key_mask(
+                    table,
+                    primary_keys_table,
+                ),
+                kept_column_names=key_column_names,
+            )
+            for (endpoint, table) in processed_endpoint_tables.items()
+        }
+
+    @staticmethod
+    def empty_table_rows(
+        table: pyarrow.Table,
+        *,
+        emptied_rows_mask: pyarrow.BooleanArray,
+        kept_column_names: list[str],
+    ) -> pyarrow.Table:
+        """
+        Empty some of a table's rows, by making all their values null except for the ones of the kept columns.
+
+        Parameters
+        ----------
+        table
+            Table to empty the rows of
+        emptied_rows_mask
+            Boolean mask where True indicates the rows to empty
+        kept_column_names
+            The names of the columns whose values the emptied rows keep
+
+        Returns
+        -------
+        Table with the same rows and column types, with the rows of the mask emptied
+        """
+        return pyarrow.table({
+            column_name: (
+                table[column_name]
+                if column_name in kept_column_names
+                else pyarrow.compute.if_else(
+                    emptied_rows_mask,
+                    pyarrow.scalar(
+                        None,
+                        type=table[column_name].type,
+                    ),
+                    table[column_name],
+                )
+            )
+            for column_name in table.column_names
+        })
+
+    @classmethod
     def create_endpoint_tables_from_json_mapping(
         cls,
         /,
@@ -773,6 +853,77 @@ class DataProviderToolkit:
         )
 
         return duplicate_rows_mask.combine_chunks()
+
+    @staticmethod
+    def find_table_rows_by_primary_key_mask(
+        table: pyarrow.Table,
+        primary_keys_table: PrimaryKeyTable,
+    ) -> pyarrow.BooleanArray:
+        """
+        Find the rows of a table whose primary keys are among the provided ones.
+
+        Parameters
+        ----------
+        table
+            Table to find the rows in
+        primary_keys_table
+            Table containing the primary keys of the rows to find, whose columns all need to be primary key columns
+
+        Returns
+        -------
+        Boolean mask where True indicates the rows with any of the primary keys
+
+        Raises
+        ------
+        DataProviderToolkitRuntimeError
+            When required key columns are missing or type incompatibilities exist
+        """
+        # An endpoint that returned no rows yields a 0-column table here, so there
+        # is nothing to find and the column check below would spuriously reject it.
+        if (
+            table.num_rows == 0
+            or primary_keys_table.num_rows == 0
+        ):
+            return pyarrow.array(
+                [False] * table.num_rows,
+                type=pyarrow.bool_(),
+            )
+
+        key_columns = primary_keys_table.column_names
+        for col in key_columns:
+            if col not in table.column_names:
+                msg = " ".join([
+                    "DataProviderToolkit.find_table_rows_by_primary_key_mask error:",
+                    f"Column '{col}' not found in table.",
+                ])
+
+                raise DataProviderToolkitRuntimeError(msg)
+
+        # Add a temporary row index column to track matched rows positionally
+        row_index_col_name = "__temp_row_index__"
+        indices_array = arrow_compute.build_range_array(
+            range(table.num_rows)
+        )
+        keys_with_index = table.select(key_columns).append_column(
+            row_index_col_name,
+            indices_array
+        )
+
+        try:
+            matches = keys_with_index.join(
+                primary_keys_table,
+                keys=key_columns,
+                join_type="inner"
+            )
+        except pyarrow.lib.ArrowInvalid as error:
+            msg = f"DataProviderToolkit.find_table_rows_by_primary_key_mask error: {error}"
+
+            raise DataProviderToolkitRuntimeError(msg) from error
+
+        return pyarrow.compute.is_in(
+            indices_array,
+            value_set=matches[row_index_col_name]
+        )
 
     @classmethod
     def format_consolidated_discrepancy_table_for_output(
@@ -1248,8 +1399,9 @@ class DataProviderToolkit:
 
         return table
 
-    @staticmethod
+    @classmethod
     def _drop_table_rows_by_primary_key(
+        cls,
         table: pyarrow.Table,
         drop_rows_primary_keys: PrimaryKeyTable,
     ) -> pyarrow.Table:
@@ -1276,59 +1428,20 @@ class DataProviderToolkit:
         DataProviderToolkitRuntimeError
             When required key columns are missing or type incompatibilities exist
         """
-        key_columns = drop_rows_primary_keys.column_names
-
-        # An endpoint that returned no rows yields a 0-column table here, so there
-        # is nothing to drop and the column check below would spuriously reject it.
         if (
             table.num_rows == 0
             or drop_rows_primary_keys.num_rows == 0
         ):
             return table
 
-        for col in key_columns:
-            if col not in table.column_names:
-                msg = f"DataProviderToolkit._drop_table_rows_by_primary_key error: Column '{col}' not found in table."
-
-                raise DataProviderToolkitRuntimeError(msg)
-
-        # Combine chunks to ensure we work with flat Arrays, avoiding 'Mask must be array' errors
-        table_combined = table.combine_chunks()
-
-        # Add a temporary row index column to track matched rows positionally
-        row_index_col_name = "__temp_row_index__"
-        indices_array = arrow_compute.build_range_array(
-            range(table_combined.num_rows)
-        )
-        table_with_index = table_combined.append_column(
-            row_index_col_name,
-            indices_array
+        dropped_rows_mask = cls.find_table_rows_by_primary_key_mask(
+            table,
+            drop_rows_primary_keys,
         )
 
-        try:
-            matches = table_with_index.select([*key_columns, row_index_col_name]).join(
-                drop_rows_primary_keys,
-                keys=key_columns,
-                join_type="inner"
-            )
-        except pyarrow.lib.ArrowInvalid as error:
-            msg = f"DataProviderToolkit._drop_table_rows_by_primary_key error: {error}"
-
-            raise DataProviderToolkitRuntimeError(msg) from error
-
-        if matches.num_rows == 0:
-            return table_combined
-
-        rows_to_drop_indices = matches[row_index_col_name]
-        all_indices = table_with_index[row_index_col_name]
-        keep_mask = pyarrow.compute.invert(
-            pyarrow.compute.is_in(
-                all_indices,
-                value_set=rows_to_drop_indices
-            )
-        ).combine_chunks()
-
-        return table_combined.filter(keep_mask)
+        return table.filter(
+            pyarrow.compute.invert(dropped_rows_mask)
+        )
 
     @staticmethod
     def _find_null_key_records(

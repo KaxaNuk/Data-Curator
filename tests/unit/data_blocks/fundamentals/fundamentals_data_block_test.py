@@ -8,6 +8,222 @@ from .fixtures import (
 )
 
 
+class TestFindConsolidatedTableIrregularFilingRows:
+    def test_emptied_row_before_the_usable_one_of_its_period(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2021, 2, 12),
+                datetime.date(2021, 4, 27),
+                datetime.date(2021, 5, 10),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2020, 12, 31),
+                datetime.date(2021, 3, 31),
+                datetime.date(2021, 3, 31),
+            ],
+        })
+        emptied_rows_mask = pyarrow.array([
+            False,
+            True,
+            False,
+        ])
+        result = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
+            table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
+
+        assert result is None
+
+    def test_emptied_row_after_the_usable_one_of_its_period(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2022, 8, 9),
+                datetime.date(2022, 11, 2),
+                datetime.date(2022, 11, 3),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2022, 6, 30),
+                datetime.date(2022, 9, 30),
+                datetime.date(2022, 9, 30),
+            ],
+        })
+        emptied_rows_mask = pyarrow.array([
+            False,
+            False,
+            True,
+        ])
+        result = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
+            table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
+        expected = pyarrow.array([
+            False,
+            False,
+            True,
+        ])
+
+        assert result.equals(expected)
+
+    def test_emptied_row_filed_with_a_usable_one(self):
+        # only one of the rows with the same filing date can be kept, even if the emptied one has a later period
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2022, 8, 9),
+                datetime.date(2022, 8, 9),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2022, 3, 31),
+                datetime.date(2022, 6, 30),
+            ],
+        })
+        emptied_rows_mask = pyarrow.array([
+            False,
+            True,
+        ])
+        result = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
+            table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
+        expected = pyarrow.array([
+            False,
+            True,
+        ])
+
+        assert result.equals(expected)
+
+    def test_usable_amendment(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2022, 8, 9),
+                datetime.date(2022, 11, 2),
+                datetime.date(2022, 12, 1),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2022, 6, 30),
+                datetime.date(2022, 9, 30),
+                datetime.date(2022, 6, 30),
+            ],
+        })
+        emptied_rows_mask = pyarrow.array([
+            True,
+            False,
+            False,
+        ])
+        result = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
+            table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
+        expected = pyarrow.array([
+            False,
+            False,
+            True,
+        ])
+
+        assert result.equals(expected)
+
+    def test_every_row_emptied(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2022, 8, 9),
+                datetime.date(2022, 11, 2),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2022, 6, 30),
+                datetime.date(2022, 9, 30),
+            ],
+        })
+        emptied_rows_mask = pyarrow.array([
+            True,
+            True,
+        ])
+        result = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
+            table,
+            emptied_rows_mask=emptied_rows_mask,
+        )
+
+        assert result is None
+
+
+class TestFindConsolidatedTableMismatchedPeriodEndRows:
+    def test_filing_with_several_period_ends_for_the_same_fiscal_period(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2024, 5, 10),
+                datetime.date(2024, 5, 10),
+                datetime.date(2024, 8, 9),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2024, 3, 29),
+                datetime.date(2024, 3, 31),
+                datetime.date(2024, 6, 30),
+            ],
+            'FundamentalDataRow.fiscal_year': [
+                2024,
+                2024,
+                2024,
+            ],
+            'FundamentalDataRow.fiscal_period': [
+                'Q1',
+                'Q1',
+                'Q2',
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(table)
+        expected = pyarrow.array([
+            True,
+            True,
+            False,
+        ])
+
+        assert result.equals(expected)
+
+    def test_several_fiscal_periods_filed_on_the_same_day(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2024, 8, 9),
+                datetime.date(2024, 8, 9),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2024, 3, 31),
+                datetime.date(2024, 6, 30),
+            ],
+            'FundamentalDataRow.fiscal_year': [
+                2024,
+                2024,
+            ],
+            'FundamentalDataRow.fiscal_period': [
+                'Q1',
+                'Q2',
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(table)
+
+        assert result is None
+
+    def test_single_row_per_filing(self):
+        table = pyarrow.table({
+            'FundamentalDataRow.filing_date': [
+                datetime.date(2024, 5, 10),
+                datetime.date(2024, 8, 9),
+            ],
+            'FundamentalDataRow.period_end_date': [
+                datetime.date(2024, 3, 31),
+                datetime.date(2024, 6, 30),
+            ],
+            'FundamentalDataRow.fiscal_year': [
+                2024,
+                2024,
+            ],
+            'FundamentalDataRow.fiscal_period': [
+                'Q1',
+                'Q2',
+            ],
+        })
+        result = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(table)
+
+        assert result is None
+
+
 class TestFindConsolidatedTableRowSpanMonths:
     def test_quarterly_rows(self):
         table = pyarrow.table({

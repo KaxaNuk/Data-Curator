@@ -32,6 +32,7 @@ from .fixtures.financial_modeling_prep_mock import (
     DUPLICATE_FILINGS,
     DUPLICATE_MARKET_DATES,
     DUPLICATE_SPLIT_DATES,
+    EARLY_BALANCE_SHEETS,
     EARLY_FILING_DATES,
     EMPTY_DIVIDEND_DATES,
     EMPTY_EX_DIVIDEND_DATE,
@@ -44,8 +45,11 @@ from .fixtures.financial_modeling_prep_mock import (
     INCONSISTENT_ADJUSTED_DIVIDENDS,
     IRREGULAR_FILINGS,
     LATE_DECLARED_DIVIDENDS,
+    LATE_INCOME_STATEMENT,
+    MISMATCHED_FILING_DATES,
+    MISMATCHED_PERIOD_ENDS,
     MISSING_CASH_FLOW_STATEMENTS,
-    MISSING_INCOME_STATEMENTS,
+    MISSING_INCOME_STATEMENT,
     MIXED_TYPE_DIVIDENDS,
     NEW_COMPANY_NULL_FILING_DATES,
     NULL_FILING_DATE,
@@ -324,7 +328,7 @@ class TestGetFundamentalData:
 
         assert len(error_messages) == 1
 
-    def test_discrepant_filing_is_omitted(
+    def test_discrepant_filing_is_emptied(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
     ) -> None:
@@ -333,16 +337,21 @@ class TestGetFundamentalData:
             data_block=FundamentalsDataBlock,
             configuration=QUARTERLY_CONFIGURATION,
         )
-        expected_row_keys = [
-            '2025-08-21',
-            '2025-11-14',
-            '2026-03-31',
-            '2026-05-15',
-            '2026-08-14',
-            '2026-11-16',
-        ]
+        emptied_rows = {
+            filing_date: fundamental_row is None
+            for (filing_date, fundamental_row) in result.rows.items()
+        }
+        expected = {
+            '2025-08-08': True,
+            '2025-08-21': False,
+            '2025-11-14': False,
+            '2026-03-31': False,
+            '2026-05-15': False,
+            '2026-08-14': False,
+            '2026-11-16': False,
+        }
 
-        assert list(result.rows) == expected_row_keys
+        assert emptied_rows == expected
 
     def test_discrepant_filing_is_logged_as_error(
         self,
@@ -390,6 +399,48 @@ class TestGetFundamentalData:
             caplog,
             logging.ERROR,
             '2025-02-25|2024-12-31',
+        )
+
+        assert len(error_messages) == 1
+
+    def test_early_balance_sheets_are_omitted(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # their filing dates can't be right, so there's no known date to empty a row on
+        result = provider.get_data_block_data(
+            main_identifier=EARLY_BALANCE_SHEETS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        emptied_rows = {
+            filing_date: fundamental_row is None
+            for (filing_date, fundamental_row) in result.rows.items()
+        }
+        expected = {
+            '2022-05-09': False,
+            '2022-08-04': False,
+            '2022-11-07': False,
+            '2023-02-27': False,
+        }
+
+        assert emptied_rows == expected
+
+    def test_early_balance_sheets_are_logged_as_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=EARLY_BALANCE_SHEETS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        error_messages = find_logged_messages(
+            caplog,
+            logging.ERROR,
+            '2022-01-19|2022-09-30',
         )
 
         assert len(error_messages) == 1
@@ -616,6 +667,115 @@ class TestGetFundamentalData:
 
         assert len(warning_messages) == 1
 
+    def test_late_income_statement_row_follows_the_later_period_emptied_one(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=LATE_INCOME_STATEMENT.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        period_end_dates = {
+            filing_date: (
+                None
+                if fundamental_row is None
+                else fundamental_row.period_end_date.isoformat()
+            )
+            for (filing_date, fundamental_row) in result.rows.items()
+        }
+        expected = {
+            '1998-02-17': None,
+            '1998-05-15': None,
+            '1998-06-03': '1997-12-31',
+        }
+
+        assert {
+            filing_date: period_end_date
+            for (filing_date, period_end_date) in period_end_dates.items()
+            if '1998-02-01' < filing_date < '1998-07-01'
+        } == expected
+
+    def test_mismatched_filing_dates_keep_income_statement_rows(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # the balance sheets filed before their income statement empty the row until it's filed, while the ones filed
+        # after it would only empty the row that already has it
+        result = provider.get_data_block_data(
+            main_identifier=MISMATCHED_FILING_DATES.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        emptied_rows = {
+            filing_date: fundamental_row is None
+            for (filing_date, fundamental_row) in result.rows.items()
+        }
+        expected = {
+            '2022-08-04': True,
+            '2022-08-09': False,
+            '2022-11-02': False,
+            '2023-02-17': False,
+            '2023-05-04': True,
+            '2023-05-05': False,
+            '2023-08-02': False,
+        }
+
+        assert emptied_rows == expected
+
+    def test_mismatched_period_end_filings_are_emptied(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        result = provider.get_data_block_data(
+            main_identifier=MISMATCHED_PERIOD_ENDS.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        emptied_row_keys = [
+            filing_date
+            for (filing_date, fundamental_row) in result.rows.items()
+            if fundamental_row is None
+        ]
+        expected = [
+            '2011-05-13',
+            '2011-08-12',
+            '2011-11-14',
+            '2012-02-29',
+        ]
+
+        assert emptied_row_keys == expected
+
+    def test_mismatched_period_end_filings_are_logged_as_single_error(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # each filing has one row for each of its period ends, which aren't irregular filings, nor missing statements
+        with caplog.at_level(logging.WARNING):
+            provider.get_data_block_data(
+                main_identifier=MISMATCHED_PERIOD_ENDS.symbol,
+                data_block=FundamentalsDataBlock,
+                configuration=QUARTERLY_CONFIGURATION,
+            )
+        log_records = [
+            (
+                log_record.levelno,
+                '2011-05-13|2011-03-31' in log_record.getMessage(),
+                '2011-05-13|2011-04-03' in log_record.getMessage(),
+            )
+            for log_record in caplog.records
+        ]
+        expected = [
+            (
+                logging.ERROR,
+                True,
+                True,
+            ),
+        ]
+
+        assert log_records == expected
+
     def test_missing_cash_flow_statement_rows_are_kept(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
@@ -649,44 +809,43 @@ class TestGetFundamentalData:
 
         assert result.rows['1986-12-31'].cash_flow is None
 
-    def test_missing_income_statement_balance_sheets_are_omitted(
+    def test_missing_income_statement_filing_is_emptied(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
     ) -> None:
         result = provider.get_data_block_data(
-            main_identifier=MISSING_INCOME_STATEMENTS.symbol,
+            main_identifier=MISSING_INCOME_STATEMENT.symbol,
             data_block=FundamentalsDataBlock,
             configuration=QUARTERLY_CONFIGURATION,
         )
-        row_keys_without_balance_sheet = [
-            filing_date
+        emptied_rows = {
+            filing_date: fundamental_row is None
             for (filing_date, fundamental_row) in result.rows.items()
-            if fundamental_row.balance_sheet is None
-        ]
-        expected_row_keys_without_balance_sheet = [
-            '2011-05-13',
-            '2011-08-12',
-            '2011-11-14',
-            '2012-02-29',
-        ]
+        }
+        expected = {
+            '2023-04-25': False,
+            '2023-07-27': False,
+            '2023-10-24': False,
+            '2024-01-30': True,
+        }
 
-        assert row_keys_without_balance_sheet == expected_row_keys_without_balance_sheet
+        assert emptied_rows == expected
 
-    def test_missing_income_statements_are_logged_as_error(
+    def test_missing_income_statement_is_logged_as_error(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.WARNING):
             provider.get_data_block_data(
-                main_identifier=MISSING_INCOME_STATEMENTS.symbol,
+                main_identifier=MISSING_INCOME_STATEMENT.symbol,
                 data_block=FundamentalsDataBlock,
                 configuration=QUARTERLY_CONFIGURATION,
             )
         error_messages = find_logged_messages(
             caplog,
             logging.ERROR,
-            '2011-05-13|2011-04-03',
+            '2024-01-30|2023-12-31',
         )
 
         assert len(error_messages) == 1

@@ -906,6 +906,7 @@ class FinancialModelingPrep(
 
             return empty_fundamental_data
 
+        discrepant_keys_table = None
         # @todo put this try catch logic in a context manager ??
         # @todo trim based on start and end dates
         try:
@@ -984,13 +985,14 @@ class FinancialModelingPrep(
             msg = "\n".join([
                 f"{main_identifier} fundamental data endpoints present discrepancies between common columns:",
                 ", ".join(error.discrepant_columns),
-                "Omitting fundamental data for the dates corresponding to the following discrepancies:",
+                "Omitting fundamental data for the following filings, leaving it blank until the next filing:",
                 discrepancy_output_table
             ])
             logging.getLogger(__name__).error(msg)
 
-            # drop the conflicting rows and retry
-            no_discrepancy_processed_tables = DataProviderToolkit.drop_discrepant_processed_endpoint_tables_rows(
+            # empty the conflicting rows and retry
+            discrepant_keys_table = error.discrepancies_table.select(error.key_column_names)
+            no_discrepancy_processed_tables = DataProviderToolkit.empty_discrepant_processed_endpoint_tables_rows(
                 discrepancy_table=error.discrepancies_table,
                 processed_endpoint_tables=processed_endpoint_tables,
                 key_column_names=error.key_column_names,
@@ -1015,13 +1017,15 @@ class FinancialModelingPrep(
                 return empty_fundamental_data
 
         consolidated_fundamental_table = consolidated_fundamental_table_descending[::-1]
+        filing_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalsDataBlock.clock_sync_field
+        )
+        period_end_date_column_name = FundamentalsDataBlock.get_field_qualified_name(
+            FundamentalDataRow.period_end_date
+        )
         warning_output_columns_map = {
-            FundamentalsDataBlock.get_field_qualified_name(
-                FundamentalsDataBlock.clock_sync_field
-            ): 'filing_date',
-            FundamentalsDataBlock.get_field_qualified_name(
-                FundamentalDataRow.period_end_date
-            ): 'period_end_date',
+            filing_date_column_name: 'filing_date',
+            period_end_date_column_name: 'period_end_date',
             FundamentalsDataBlock.get_field_qualified_name(
                 FundamentalDataRow.fiscal_year
             ): 'fiscal_year',
@@ -1035,20 +1039,16 @@ class FinancialModelingPrep(
         # @todo handle placeholder filing dates, which equal the period end date and have a midnight accepted date,
         #   making the rows available before their actual filing, like for most non-US listings
 
-        # catch empty income statement rows
+        # find the rows without an income statement
         income_statement_table = processed_endpoint_tables[self.Endpoints.INCOME_STATEMENT]
         consolidated_keys_table = consolidated_fundamental_table.select([
-            FundamentalsDataBlock.get_field_qualified_name(
-                FundamentalsDataBlock.clock_sync_field
-            ),
-            FundamentalsDataBlock.get_field_qualified_name(
-                FundamentalDataRow.period_end_date
-            ),
+            filing_date_column_name,
+            period_end_date_column_name,
         ])
         if income_statement_table.num_rows == 0:
             # Income endpoint returned no records, so no consolidated row has a
             # matching income statement. Treat every row as missing-income and
-            # let the existing warning path log & drop them.
+            # let the existing error path log & empty them.
             missing_income_statement_rows_mask = pyarrow.array(
                 [True] * consolidated_keys_table.num_rows,
                 type=pyarrow.bool_()
@@ -1057,17 +1057,144 @@ class FinancialModelingPrep(
             missing_income_statement_rows_mask = DataProviderToolkit.find_common_table_missing_rows_mask(
                 consolidated_keys_table,
                 income_statement_table.select([
-                    FundamentalsDataBlock.get_field_qualified_name(
-                        FundamentalsDataBlock.clock_sync_field
-                    ),
-                    FundamentalsDataBlock.get_field_qualified_name(
-                        FundamentalDataRow.period_end_date
-                    ),
+                    filing_date_column_name,
+                    period_end_date_column_name,
                 ]),
             )
-        if missing_income_statement_rows_mask is not None:
-            missing_income_statement_rows_table = (
+
+        # catch statements without an income statement whose filing dates can't be right, so there's no known date to
+        # empty a row on
+        early_rows_mask = (
+            None
+            if missing_income_statement_rows_mask is None
+            else pyarrow.compute.and_(
+                missing_income_statement_rows_mask,
+                pyarrow.compute.less(
+                    consolidated_fundamental_table[filing_date_column_name],
+                    consolidated_fundamental_table[period_end_date_column_name],
+                ).combine_chunks(),
+            )
+        )
+        if (
+            early_rows_mask is not None
+            and pyarrow.compute.any(early_rows_mask).as_py()
+        ):
+            early_rows_table = (
                 consolidated_fundamental_table
+                .select(warning_output_columns_map.keys())
+                .filter(early_rows_mask)
+            )
+            discrepancy_output_table = DataProviderToolkit.format_consolidated_discrepancy_table_for_output(
+                discrepancy_table=early_rows_table,
+                output_column_renames=warning_output_columns_map
+            )
+            msg = "\n".join([
+                " ".join([
+                    f"{main_identifier} has balance sheet or cash flow statements with no corresponding income",
+                    "statement, and filed before the end of their periods.",
+                ]),
+                "Omitting the balance sheet and cash flow statements of the following filings:",
+                discrepancy_output_table
+            ])
+            logging.getLogger(__name__).error(msg)
+
+            possible_rows_mask = pyarrow.compute.invert(early_rows_mask)
+            missing_income_statement_rows_mask = missing_income_statement_rows_mask.filter(possible_rows_mask)
+            possible_fundamental_table = consolidated_fundamental_table.filter(possible_rows_mask)
+        else:
+            possible_fundamental_table = consolidated_fundamental_table
+
+        # The rows with unusable data get emptied instead of dropped, as dropping them would carry the data of the
+        # filing before them past their filing dates. That's done last, as finding the irregular filings and the
+        # reporting frequency needs their period end dates
+        emptied_rows_mask = (
+            pyarrow.array(
+                [False] * possible_fundamental_table.num_rows,
+                type=pyarrow.bool_(),
+            )
+            if discrepant_keys_table is None
+            else DataProviderToolkit.find_table_rows_by_primary_key_mask(
+                possible_fundamental_table,
+                discrepant_keys_table,
+            )
+        )
+
+        # catch filings whose statements end the same fiscal period on different dates
+        mismatched_rows_mask = FundamentalsDataBlock.find_consolidated_table_mismatched_period_end_rows(
+            possible_fundamental_table
+        )
+        if mismatched_rows_mask is not None:
+            mismatched_rows_table = (
+                possible_fundamental_table
+                .select(warning_output_columns_map.keys())
+                .filter(mismatched_rows_mask)
+            )
+            discrepancy_output_table = DataProviderToolkit.format_consolidated_discrepancy_table_for_output(
+                discrepancy_table=mismatched_rows_table,
+                output_column_renames=warning_output_columns_map
+            )
+            msg = "\n".join([
+                f"{main_identifier} has filings whose statements end the same fiscal period on different dates.",
+                "Omitting fundamental data for the following filings, leaving it blank until the next filing:",
+                discrepancy_output_table
+            ])
+            logging.getLogger(__name__).error(msg)
+
+            # each of those filings has a row for each period end date, so only the one of the latest date is kept
+            latest_period_ends_table = (
+                mismatched_rows_table
+                .group_by([
+                    column_name
+                    for column_name in warning_output_columns_map
+                    if column_name != period_end_date_column_name
+                ])
+                .aggregate([
+                    (
+                        period_end_date_column_name,
+                        'max',
+                    ),
+                ])
+                .select([
+                    filing_date_column_name,
+                    f'{period_end_date_column_name}_max',
+                ])
+                .rename_columns([
+                    filing_date_column_name,
+                    period_end_date_column_name,
+                ])
+            )
+            single_period_end_rows_mask = pyarrow.compute.or_(
+                pyarrow.compute.invert(mismatched_rows_mask),
+                DataProviderToolkit.find_table_rows_by_primary_key_mask(
+                    possible_fundamental_table,
+                    latest_period_ends_table,
+                ),
+            )
+            emptied_rows_mask = pyarrow.compute.or_(
+                emptied_rows_mask,
+                mismatched_rows_mask,
+            ).filter(single_period_end_rows_mask)
+            if missing_income_statement_rows_mask is not None:
+                missing_income_statement_rows_mask = missing_income_statement_rows_mask.filter(
+                    single_period_end_rows_mask
+                )
+            single_period_end_fundamental_table = possible_fundamental_table.filter(single_period_end_rows_mask)
+        else:
+            single_period_end_fundamental_table = possible_fundamental_table
+
+        # catch filings without an income statement
+        if missing_income_statement_rows_mask is not None:
+            # the rows already getting emptied have been logged with their own problem
+            missing_income_statement_rows_mask = pyarrow.compute.and_not(
+                missing_income_statement_rows_mask,
+                emptied_rows_mask,
+            )
+        if (
+            missing_income_statement_rows_mask is not None
+            and pyarrow.compute.any(missing_income_statement_rows_mask).as_py()
+        ):
+            missing_income_statement_rows_table = (
+                single_period_end_fundamental_table
                 .select(warning_output_columns_map.keys())
                 .filter(missing_income_statement_rows_mask)
             )
@@ -1077,23 +1204,28 @@ class FinancialModelingPrep(
             )
             msg = "\n".join([
                 f"{main_identifier} has balance sheet or cash flow statements with no corresponding income statement.",
-                "Omitting fundamental data for the periods corresponding to the following filings:",
+                "Omitting fundamental data for the following filings, leaving it blank until the next filing:",
                 discrepancy_output_table
             ])
             logging.getLogger(__name__).error(msg)
 
-            full_income_rows_mask = pyarrow.compute.invert(missing_income_statement_rows_mask)
-            full_income_fundamental_table = consolidated_fundamental_table.filter(full_income_rows_mask)
-        else:
-            full_income_fundamental_table = consolidated_fundamental_table
+            emptied_rows_mask = pyarrow.compute.or_(
+                emptied_rows_mask,
+                missing_income_statement_rows_mask,
+            )
+
+        # no row has any usable data, or there aren't any rows left
+        if pyarrow.compute.all(emptied_rows_mask).as_py():
+            return empty_fundamental_data
 
         # filter amendments
         irregular_rows_mask = FundamentalsDataBlock.find_consolidated_table_irregular_filing_rows(
-            consolidated_table=full_income_fundamental_table
+            consolidated_table=single_period_end_fundamental_table,
+            emptied_rows_mask=emptied_rows_mask,
         )
         if irregular_rows_mask is not None:
             irregular_rows_table = (
-                full_income_fundamental_table
+                single_period_end_fundamental_table
                 .select(warning_output_columns_map.keys())
                 .filter(irregular_rows_mask)
             )
@@ -1109,12 +1241,10 @@ class FinancialModelingPrep(
             logging.getLogger(__name__).warning(msg)
 
             regular_rows_mask = pyarrow.compute.invert(irregular_rows_mask)
-            regularized_fundamental_table = full_income_fundamental_table.filter(regular_rows_mask)
+            regularized_fundamental_table = single_period_end_fundamental_table.filter(regular_rows_mask)
+            emptied_rows_mask = emptied_rows_mask.filter(regular_rows_mask)
         else:
-            regularized_fundamental_table = full_income_fundamental_table
-
-        if regularized_fundamental_table.num_rows == 0:
-            return empty_fundamental_data
+            regularized_fundamental_table = single_period_end_fundamental_table
 
         # the quarterly rows of half-yearly reporters span 6 months, so a company that changed its reporting
         # frequency only keeps the rows of its latest one, as its entity has a single clock spec
@@ -1144,6 +1274,7 @@ class FinancialModelingPrep(
 
             latest_frequency_rows_mask = pyarrow.compute.invert(superseded_frequency_rows_mask)
             latest_frequency_fundamental_table = regularized_fundamental_table.filter(latest_frequency_rows_mask)
+            emptied_rows_mask = emptied_rows_mask.filter(latest_frequency_rows_mask)
         else:
             latest_frequency_fundamental_table = regularized_fundamental_table
 
@@ -1168,8 +1299,20 @@ class FinancialModelingPrep(
             ])
             logging.getLogger(__name__).warning(msg)
 
+        # An emptied row only keeps its filing date, which the data block packs as None, as its other rows need an
+        # income statement. The rows get sorted because emptied rows don't make the late filings of earlier periods
+        # irregular, so those can follow them
+        output_fundamental_table = (
+            DataProviderToolkit.empty_table_rows(
+                latest_frequency_fundamental_table,
+                emptied_rows_mask=emptied_rows_mask,
+                kept_column_names=[filing_date_column_name],
+            ).sort_by(filing_date_column_name)
+            if pyarrow.compute.any(emptied_rows_mask).as_py()
+            else latest_frequency_fundamental_table
+        )
         fundamental_data = FundamentalsDataBlock.assemble_entities_from_consolidated_table(
-            consolidated_table=latest_frequency_fundamental_table,
+            consolidated_table=output_fundamental_table,
             common_field_data={
                 FundamentalData: {
                     FundamentalData.main_identifier: MarketInstrumentIdentifier(main_identifier),
