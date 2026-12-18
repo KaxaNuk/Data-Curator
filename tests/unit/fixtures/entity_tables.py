@@ -372,27 +372,49 @@ net_income_shifted = pyarrow.array([
 net_income_shifted_reversed = net_income_shifted.take(
     pyarrow.array(range(len(net_income_shifted) - 1, -1, -1))
 )
-net_income_all = pyarrow.array([
-    56000,
+net_income_cash_flow_all = pyarrow.array([
+    None,
     15000,
     12000,
     -20000,
     -15000,
 
-    20000,
+    None,
     65000,
     250000,
     12000,
     45000,
 
-    56000,
+    None,
     125000,
     6000,
     620000,
     105000,
 ])
-net_income_all_reversed = net_income_all.take(
-    pyarrow.array(range(len(net_income_all) - 1, -1, -1))
+net_income_cash_flow_all_reversed = net_income_cash_flow_all.take(
+    pyarrow.array(range(len(net_income_cash_flow_all) - 1, -1, -1))
+)
+net_income_income_statement_all = pyarrow.array([
+    56000,
+    15000,
+    12000,
+    -20000,
+    None,
+
+    20000,
+    65000,
+    250000,
+    12000,
+    None,
+
+    56000,
+    125000,
+    6000,
+    620000,
+    None,
+])
+net_income_income_statement_all_reversed = net_income_income_statement_all.take(
+    pyarrow.array(range(len(net_income_income_statement_all) - 1, -1, -1))
 )
 net_income_tax_payments_shifted = pyarrow.array([
     1500,
@@ -729,20 +751,20 @@ CONSOLIDATED_TABLE = pyarrow.table({
     'MiniFundamentalRow.accepted_date': accepted_dates_all,
     'MiniFundamentalRowBalanceSheet.assets': assets_all,
     'MiniFundamentalRowBalanceSheet.cash_and_cash_equivalents': cash_and_cash_equivalents_all,
-    'MiniFundamentalRowCashFlow.net_income': net_income_all,
+    'MiniFundamentalRowCashFlow.net_income': net_income_cash_flow_all,
     'MiniFundamentalRowCashFlow.net_income_tax_payments': net_income_tax_payments_all,
     'MiniFundamentalRowIncomeStatement.cost_of_revenue': cost_of_revenue_all,
-    'MiniFundamentalRowIncomeStatement.net_income': net_income_all,
+    'MiniFundamentalRowIncomeStatement.net_income': net_income_income_statement_all,
 })
 CONSOLIDATED_TABLE_REVERSED = pyarrow.table({
     'MiniFundamentalRow.filing_date': filing_dates_all_reversed,
     'MiniFundamentalRow.accepted_date': accepted_dates_all_reversed,
     'MiniFundamentalRowBalanceSheet.assets': assets_all_reversed,
     'MiniFundamentalRowBalanceSheet.cash_and_cash_equivalents': cash_and_cash_equivalents_all_reversed,
-    'MiniFundamentalRowCashFlow.net_income': net_income_all_reversed,
+    'MiniFundamentalRowCashFlow.net_income': net_income_cash_flow_all_reversed,
     'MiniFundamentalRowCashFlow.net_income_tax_payments': net_income_tax_payments_all_reversed,
     'MiniFundamentalRowIncomeStatement.cost_of_revenue': cost_of_revenue_all_reversed,
-    'MiniFundamentalRowIncomeStatement.net_income': net_income_all_reversed,
+    'MiniFundamentalRowIncomeStatement.net_income': net_income_income_statement_all_reversed,
 })
 NON_ENTITY_FIELD_KEYS_TABLE = pyarrow.table({
     'MiniFundamentalRow.filing_date': filing_dates_all,
@@ -767,11 +789,11 @@ ENTITY_TABLES = {
         'cash_and_cash_equivalents': cash_and_cash_equivalents_all,
     }),
     MiniFundamentalRowCashFlow: pyarrow.table({
-        'net_income': net_income_all,
+        'net_income': net_income_cash_flow_all,
         'net_income_tax_payments': net_income_tax_payments_all,
     }),
     MiniFundamentalRowIncomeStatement: pyarrow.table({
         'cost_of_revenue': cost_of_revenue_all,
-        'net_income': net_income_all,
+        'net_income': net_income_income_statement_all,
     }),
 }

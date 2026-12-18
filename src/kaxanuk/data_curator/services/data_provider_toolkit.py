@@ -163,7 +163,9 @@ class DataProviderToolkit:
         Consolidate multiple endpoint tables into a single unified table.
 
         Merges processed tables from different endpoints by their primary keys,
-        preserving row order and coalescing values from different endpoints.
+        preserving row order and coalescing the values each column has in
+        different endpoints. The columns holding the same field in different
+        entities stay independent, without filling in each other's values.
         Validates that common columns across endpoints have consistent values
         for shared rows.
 
@@ -431,58 +433,26 @@ class DataProviderToolkit:
                 key_column_names=key_column_names,
             )
 
-        # Build consolidated table efficiently
-        # Start with primary keys
+        # Start the consolidated table with the primary keys
         consolidated_columns = {
             name: merged_key_table[name]
             for name in key_column_names
         }
 
-        # Group columns by field name (without entity prefix)
-        field_to_full_names = {}
-        all_col_names = sorted(col_to_tables.keys())
+        # Each column only takes the values of the endpoints that have it. The same field of another entity isn't the
+        # same data, as the net incomes of an income statement and its cash flow can differ, or only one of them exist
+        for column_name in sorted(col_to_tables):
+            endpoint_columns = [
+                aligned_tables[table_index][column_name]
+                for table_index in col_to_tables[column_name]
+            ]
+            consolidated_columns[column_name] = (
+                endpoint_columns[0]
+                if len(endpoint_columns) == 1
+                else pyarrow.compute.coalesce(*endpoint_columns)
+            )
 
-        for full_name in all_col_names:
-            field = full_name.split('.', 1)[1]
-            if field not in field_to_full_names:
-                field_to_full_names[field] = []
-
-            field_to_full_names[field].append(full_name)
-
-        # Process each field group
-        for (_field, full_names) in sorted(field_to_full_names.items()):
-            # Collect unique arrays for this field (deduplicate using id() for efficiency)
-            seen_array_ids = set()
-            arrays_to_coalesce = []
-
-            for full_name in full_names:
-                for table_idx in col_to_tables[full_name]:
-                    arr = aligned_tables[table_idx][full_name]
-                    arr_id = id(arr)
-
-                    # Only add if not seen (by object identity first, then equality)
-                    if arr_id not in seen_array_ids:
-                        # Check equality against already collected arrays
-                        is_duplicate = any(
-                            arr.equals(unique_arr)
-                            for unique_arr in arrays_to_coalesce
-                        )
-                        if not is_duplicate:
-                            arrays_to_coalesce.append(arr)
-                            seen_array_ids.add(arr_id)
-
-            if arrays_to_coalesce:
-                merged_column = pyarrow.compute.coalesce(*arrays_to_coalesce)
-                for full_name in full_names:
-                    consolidated_columns[full_name] = merged_column
-
-        # Build final table with correct column order
-        final_column_order = [*key_column_names, *all_col_names]
-
-        return pyarrow.table({
-            name: consolidated_columns[name]
-            for name in final_column_order
-        })
+        return pyarrow.table(consolidated_columns)
 
     @classmethod
     def drop_discrepant_processed_endpoint_tables_rows(

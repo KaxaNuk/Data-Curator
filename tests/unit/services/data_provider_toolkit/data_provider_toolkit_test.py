@@ -192,6 +192,53 @@ class TestConsolidateProcessedEndpointTables:
 
         assert result.equals(expected)
 
+    def test_same_field_of_different_entities_keeps_the_values_of_each(self):
+        # The net incomes differ on the first date, and each statement is missing on one of the others
+        result = DataProviderToolkit.consolidate_processed_endpoint_tables(
+            processed_endpoint_tables={
+                entity_tables.Endpoints.CASH_FLOW_STATEMENT: pyarrow.table({
+                    'MiniFundamentalRow.filing_date': [
+                        datetime.date(2023, 1, 2),
+                        datetime.date(2023, 1, 3),
+                    ],
+                    'MiniFundamentalRowCashFlow.net_income': [
+                        3.5,
+                        4.5,
+                    ],
+                }),
+                entity_tables.Endpoints.INCOME_STATEMENT: pyarrow.table({
+                    'MiniFundamentalRow.filing_date': [
+                        datetime.date(2023, 1, 2),
+                        datetime.date(2023, 1, 4),
+                    ],
+                    'MiniFundamentalRowIncomeStatement.net_income': [
+                        5.5,
+                        6.5,
+                    ],
+                }),
+            },
+            table_merge_fields=[entity_tables.MiniFundamentalRow.filing_date],
+        )
+        expected = pyarrow.table({
+            'MiniFundamentalRow.filing_date': [
+                datetime.date(2023, 1, 2),
+                datetime.date(2023, 1, 3),
+                datetime.date(2023, 1, 4),
+            ],
+            'MiniFundamentalRowCashFlow.net_income': [
+                3.5,
+                4.5,
+                None,
+            ],
+            'MiniFundamentalRowIncomeStatement.net_income': [
+                5.5,
+                None,
+                6.5,
+            ],
+        })
+
+        assert result.equals(expected)
+
     def test_single_table(self):
         result = DataProviderToolkit.consolidate_processed_endpoint_tables(
             processed_endpoint_tables=entity_tables.ENDPOINT_TABLES_SINGLE,

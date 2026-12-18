@@ -9,7 +9,6 @@ The tests of the problems the provider handles check how it handles them. The te
 yet pin what it currently does with them, so the change is noticed when they get handled, and say so in a comment.
 """
 
-import dataclasses
 import datetime
 import decimal
 import logging
@@ -538,6 +537,28 @@ class TestGetFundamentalData:
 
         assert len(warning_messages) == 1
 
+    def test_income_statement_and_cash_flow_statement_keep_their_own_net_income(
+        self,
+        provider: financial_modeling_prep_mock.FinancialModelingPrep,
+    ) -> None:
+        # both statements of the filing have a net income, with different amounts
+        result = provider.get_data_block_data(
+            main_identifier=FREQUENCY_CHANGE.symbol,
+            data_block=FundamentalsDataBlock,
+            configuration=QUARTERLY_CONFIGURATION,
+        )
+        row = result.rows['2025-12-31']
+        net_incomes = {
+            'cash_flow': row.cash_flow.net_income,
+            'income_statement': row.income_statement.net_income,
+        }
+        expected = {
+            'cash_flow': decimal.Decimal('2136570'),
+            'income_statement': decimal.Decimal('2137130'),
+        }
+
+        assert net_incomes == expected
+
     def test_irregular_annual_filing_is_omitted(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
@@ -615,29 +636,18 @@ class TestGetFundamentalData:
 
         assert list(result.rows) == expected_row_keys
 
-    def test_missing_cash_flow_statement_holds_income_statement_shared_values(
+    def test_missing_cash_flow_statement_is_none(
         self,
         provider: financial_modeling_prep_mock.FinancialModelingPrep,
     ) -> None:
-        # pins the current behaviour: the fields a cash flow statement shares with its income statement are filled
-        # from the income statement, so a period without a cash flow statement gets one holding only those
+        # the income statement also has a net income and a depreciation, which don't belong to the cash flow statement
         result = provider.get_data_block_data(
             main_identifier=MISSING_CASH_FLOW_STATEMENTS.symbol,
             data_block=FundamentalsDataBlock,
             configuration=ANNUAL_CONFIGURATION,
         )
-        cash_flow = result.rows['1986-12-31'].cash_flow
-        filled_field_names = {
-            field.name
-            for field in dataclasses.fields(cash_flow)
-            if getattr(cash_flow, field.name) is not None
-        }
-        expected_filled_field_names = {
-            'depreciation_and_amortization',
-            'net_income',
-        }
 
-        assert filled_field_names == expected_filled_field_names
+        assert result.rows['1986-12-31'].cash_flow is None
 
     def test_missing_income_statement_balance_sheets_are_omitted(
         self,
